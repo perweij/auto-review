@@ -315,12 +315,14 @@ class AutomationTest(unittest.TestCase):
     def test_comment_publication_and_repeat_noop(self):
         result, posts = self.publish()
         self.assertEqual(result['outcome'], 'published')
+        self.assertNotIn('R r', result['guidance'])
         self.assertEqual(len(posts), 1)
         self.assertEqual(posts[0][1]['event'], 'COMMENT')
         self.assertTrue(all(c['receipt'] for c in self.session.load()['comments']))
         self.assertTrue(all(c['mutation_actor'] == 'automatic' for c in self.session.load()['comments']))
         result, posts = self.publish()
         self.assertEqual(result['outcome'], 'noop')
+        self.assertNotIn('R r', result['guidance'])
         self.assertFalse(posts)
 
     def test_uncertain_peer_is_left_unstaged_across_publication_and_retry(self):

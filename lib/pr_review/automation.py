@@ -200,16 +200,22 @@ class AutomaticRun:
             ids = ', '.join(item['id'] for item in self.record['deferred'])
             reason += f' Left drafts unstaged for individual review: {ids}.'
         self.record.update(outcome=outcome, exit_code=fields.pop('exit_code', EXIT_CODES[outcome]), reason=reason,
-                           finished_at=now(), receipts=sorted({u for u in receipts if u}),
-                           guidance='Open this PR in Emacs. Inspect attention items; R r resumes analysis, P opens publication and recovery, L shows the saved log.', **fields)
+                           finished_at=now(), receipts=sorted({u for u in receipts if u}), **fields)
         selected_forge = getattr(self, 'forge', 'github')
         if self.store is not None:
             from .forge import restore
             selected_forge = restore(self.store.manifest).forge
-        if selected_forge == 'gitlab':
-            self.record['guidance'] = ('Open this MR in Emacs. Inspect attention items; R r resumes analysis, '
-                    'P opens publication and receipt recovery, L shows the saved log.' if self.root else
-                    'Open the MR in Emacs or run pr-review --forge gitlab from the target project checkout and inspect the reported error.')
+        gitlab = selected_forge == 'gitlab'
+        target = 'MR' if gitlab else 'PR'
+        if outcome in ('published', 'noop'):
+            self.record['guidance'] = f'Open this {target} in Emacs. L shows the saved log.'
+        elif gitlab and not self.root:
+            self.record['guidance'] = 'Open the MR in Emacs or run pr-review --forge gitlab from the target project checkout and inspect the reported error.'
+        else:
+            recovery = 'receipt recovery' if gitlab else 'recovery'
+            self.record['guidance'] = (f'Open this {target} in Emacs. Inspect attention items; R r resumes analysis, '
+                                       f'P opens publication and {recovery}, L shows the saved log.')
+        if gitlab:
             self.record['reason'] = self.record['reason'].replace('in Emacs', 'in the CLI publication menu').replace('Inspect GitHub', 'Inspect GitLab')
         self.save()
         self.operation.update(exit_code=self.record['exit_code'],
