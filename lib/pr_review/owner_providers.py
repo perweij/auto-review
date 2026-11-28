@@ -205,7 +205,11 @@ def finding_progress(items, keys):
     positions = [str(i) for i, key in enumerate(items, 1) if key in active]
     if not positions:
         return ''
-    return f"[{','.join(positions)}/{len(items)}]"
+    if len(positions) == 1:
+        return f"[{positions[0]}/{len(items)}]"
+    if len(positions) == len(items):
+        return f"[all {len(items)} findings]"
+    return f"[findings {', '.join(positions)} of {len(items)}]"
 
 
 def invoke(session, state, batch, role, context):
