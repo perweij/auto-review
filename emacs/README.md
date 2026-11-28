@@ -46,8 +46,9 @@ number or URL directly.
 
 Opening a GitHub PR checks asynchronously whether its branch contains the current
 base. If the branch is behind, Emacs offers to prepare an update in a separate
-local checkout. Decline to open your remembered toolkit immediately. If GitHub
-is unavailable, Emacs reports the error and opens the toolkit.
+local checkout and flags any merge conflicts GitHub reports. Decline to open
+your remembered toolkit immediately. If GitHub is unavailable, Emacs reports
+the error and opens the toolkit.
 
 In the branch sync buffer, `m` configures two distinct Codex reviewers and a
 conflict fixer for the repository. The fixer defaults to the first reviewer.
@@ -58,8 +59,7 @@ toolkit. Press `q` to continue with the candidate saved locally. Reopening the
 PR offers the saved candidate when it still matches the PR. A retryable review
 can be resumed with `r`. Both toolkits also offer **Branch sync** on `Z` in
 their actions menu.
-Opening from a Forge PR still opens that PR directly. Merely opening a buffer
-never invokes a model or contacts GitHub; the list shows when it was last checked.
+Opening from a Forge PR checks that PR directly. The PR list shows when it was last checked.
 A failed GitHub refresh retains the saved list and reports the error.
 
 For Guix, build or enter an environment containing the paired frontend and

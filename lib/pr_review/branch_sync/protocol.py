@@ -21,7 +21,8 @@ def metadata(project, number):
     owner, name = project.path.split('/')
     query = """query($owner:String!, $name:String!, $number:Int!) {
       repository(owner:$owner,name:$name) { pullRequest(number:$number) {
-        state baseRefName headRefName baseRefOid headRefOid author { login } viewerDidAuthor
+        state mergeable baseRefName headRefName baseRefOid headRefOid author { login } viewerDidAuthor
+        baseRef { target { oid } } headRef { target { oid } }
       } }
     }"""
     response = gh('api', '--hostname', project.host, 'graphql', '-f', 'query=' + query,
@@ -29,6 +30,13 @@ def metadata(project, number):
     pr = (response.get('data', {}).get('repository') or {}).get('pullRequest')
     if not pr:
         raise ApiError('sync_unavailable', 'GitHub did not return the selected PR.')
+    # The OIDs recorded on the PR can lag the branch tips after the base moves.
+    for ref in ('baseRef', 'headRef'):
+        live_oid = ((pr.pop(ref, None) or {}).get('target') or {}).get('oid')
+        if live_oid:
+            pr[ref + 'Oid'] = live_oid
+        elif pr['state'] == 'OPEN':
+            raise ApiError('sync_unavailable', f"Cannot read the current tip of {pr[ref + 'Name']}.")
     if pr['state'] == 'OPEN':
         comparison = gh('api', '--hostname', project.host,
                         f"repos/{project.path}/compare/{pr['baseRefOid']}...{pr['headRefOid']}?per_page=1")

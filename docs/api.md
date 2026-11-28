@@ -180,7 +180,7 @@ and `pr` with every sync request. The toolkit preference response also includes
 
 | Command | Additional request fields | Result |
 | --- | --- | --- |
-| `sync-status` | | Current GitHub PR state, head and base OIDs, author, and `behind` count for open PRs. `retained` identifies a matching saved operation when available. |
+| `sync-status` | | Current GitHub PR state, mergeability, author, and for open PRs the live head and base tip OIDs and their `behind` count. `retained` identifies a matching saved operation when available. |
 | `sync-settings` | | Effective repository reviewer and fixer choices. |
 | `sync-configure` | `reviewers`, optional `fixer` | Save two distinct Codex models as `MODEL:EFFORT` values. A null fixer follows the first reviewer. |
 | `sync-prepare` | `head`, `base` from status | Prepare locally and return the candidate, push destination, verification summary, follow-up text, checkout and opaque `operation`. |

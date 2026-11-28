@@ -2123,10 +2123,14 @@
                    (lambda (request _event success failure)
                      (should (equal (alist-get 'command request) "sync-status"))
                      (if behind
-                         (funcall success `((state . "OPEN") (behind . ,behind)))
+                         (funcall success `((state . "OPEN") (behind . ,behind)
+                                            (baseRefName . "main")
+                                            (mergeable . ,(if (> behind 0) "CONFLICTING" "MERGEABLE"))))
                        (funcall failure '(error "offline")))))
                   ((symbol-function 'y-or-n-p)
-                   (lambda (&rest _) (cl-incf prompts) nil)))
+                   (lambda (prompt)
+                     (should (string-search "merge conflicts with main (3 behind)" prompt))
+                     (cl-incf prompts) nil)))
           (magit-auto-review-sync-entry default-directory "github.com/test/pr" 1
                                         (lambda () (cl-incf opened)))))
       (should (= opened 3))

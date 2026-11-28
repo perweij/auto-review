@@ -119,10 +119,13 @@ output.write_text(json.dumps(answer))
 if 'graphql' in sys.argv and any('baseRefOid' in arg for arg in sys.argv):
     meta = json.loads((root / 'meta').read_text())
     print(json.dumps({'data': {'repository': {'pullRequest': {'state': 'OPEN',
-        'baseRefOid': meta['base']['sha'], 'headRefOid': meta['head']['sha'], 'baseRefName': 'main',
+        'baseRefOid': 'old-base', 'headRefOid': meta['head']['sha'], 'baseRefName': 'main',
+        'baseRef': {'target': {'oid': meta['base']['sha']}}, 'headRef': {'target': {'oid': meta['head']['sha']}},
         'headRefName': 'topic', 'author': {'login': 'me'}, 'viewerDidAuthor': True}}}}))
 elif any('/compare/' in arg for arg in sys.argv):
-    print(json.dumps({'behind_by': 1}))
+    meta = json.loads((root / 'meta').read_text())
+    live_range = meta['base']['sha'] + '...' + meta['head']['sha']
+    print(json.dumps({'behind_by': int(any(live_range in arg for arg in sys.argv))}))
 elif sys.argv[1:3] == ['pr', 'view']:
     print('https://github.com/org/repo/pull/421')
 elif 'graphql' in sys.argv:

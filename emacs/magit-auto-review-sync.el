@@ -151,11 +151,14 @@
        (when (eq ticket magit-auto-review-sync--ticket)
          (let* ((saved (alist-get 'retained status))
                 (behind (or (alist-get 'behind status) 0))
+                (conflict (equal (alist-get 'mergeable status) "CONFLICTING"))
                 (offer (and (equal (alist-get 'state status) "OPEN") (or (> behind 0) saved))))
            (if (not (or manual (and offer (y-or-n-p
-                                          (if saved "Open the retained sync candidate? "
-                                            (format "PR #%s is %d commits behind %s. Prepare a sync? "
-                                                    pr behind (alist-get 'baseRefName status)))))))
+                                          (cond (saved "Open the retained sync candidate? ")
+                                                (conflict (format "PR #%s has merge conflicts with %s (%d behind). Prepare a sync? "
+                                                                  pr (alist-get 'baseRefName status) behind))
+                                                (t (format "PR #%s is %d commits behind %s. Prepare a sync? "
+                                                           pr behind (alist-get 'baseRefName status))))))))
                (funcall next)
              (pop-to-buffer (get-buffer-create (format "*Branch sync %s #%s*" repository pr)))
              (when (process-live-p magit-auto-review-sync--process)
@@ -165,9 +168,10 @@
                (let ((inhibit-read-only t)) (erase-buffer))
                (setq default-directory directory magit-auto-review-sync--target target
                      magit-auto-review-sync--continue next magit-auto-review-sync--status status)
-               (magit-auto-review-sync--append (format "%s #%s · %s → %s · %d behind\nm models · q continue"
+               (magit-auto-review-sync--append (format "%s #%s · %s → %s · %d behind%s\nm models · q continue"
                                                        repository pr (alist-get 'baseRefName status)
-                                                       (alist-get 'headRefName status) behind))
+                                                       (alist-get 'headRefName status) behind
+                                                       (if conflict " · merge conflicts" "")))
                (cond (saved (magit-auto-review-sync--candidate saved))
                      ((and offer (not manual)) (magit-auto-review-sync-prepare))
                      (offer (magit-auto-review-sync--append "s prepare locally"))))))))
