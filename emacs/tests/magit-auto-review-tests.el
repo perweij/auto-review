@@ -2113,3 +2113,42 @@
               (should (equal (alist-get 'generation (car requests)) "gen"))
               (should (= (alist-get 'turn (car requests)) 1)))))
       (when (buffer-live-p discussion) (kill-buffer discussion)))))
+
+(ert-deftest auto-review/branch-sync-continues-after-decline-current-or-offline ()
+  (require 'magit-auto-review-sync)
+  (with-temp-buffer
+    (let ((opened 0) (prompts 0))
+      (dolist (behind '(0 3 nil))
+        (cl-letf (((symbol-function 'magit-auto-review--async)
+                   (lambda (request _event success failure)
+                     (should (equal (alist-get 'command request) "sync-status"))
+                     (if behind
+                         (funcall success `((state . "OPEN") (behind . ,behind)))
+                       (funcall failure '(error "offline")))))
+                  ((symbol-function 'y-or-n-p)
+                   (lambda (&rest _) (cl-incf prompts) nil)))
+          (magit-auto-review-sync-entry default-directory "github.com/test/pr" 1
+                                        (lambda () (cl-incf opened)))))
+      (should (= opened 3))
+      (should (= prompts 1)))))
+
+(ert-deftest auto-review/branch-sync-reopens-candidate-without-running-models ()
+  (require 'magit-auto-review-sync)
+  (save-window-excursion
+    (let (opened)
+      (unwind-protect
+          (cl-letf (((symbol-function 'y-or-n-p) (lambda (&rest _) t))
+                    ((symbol-function 'magit-auto-review--async)
+                     (lambda (request _event success _failure)
+                       (should (equal (alist-get 'command request) "sync-status"))
+                       (funcall success '((state . "OPEN") (behind . 1)
+                                          (retained . ((operation . "saved") (ready . t))))))))
+            (magit-auto-review-sync-entry default-directory "github.com/test/pr" 1
+                                          (lambda () (setq opened t)))
+            (should (derived-mode-p 'magit-auto-review-sync-mode))
+            (should (eq (key-binding (kbd "C-c C-c")) #'magit-auto-review-sync-publish))
+            (should-not opened)
+            (magit-auto-review-sync-continue)
+            (should opened))
+        (when-let ((buffer (get-buffer "*Branch sync github.com/test/pr #1*")))
+          (kill-buffer buffer))))))

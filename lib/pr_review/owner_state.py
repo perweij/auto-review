@@ -132,16 +132,18 @@ def toolkit(request):
             identity = names.pop()
         elif 'toolkit' in request:
             raise ApiError('invalid_request', 'Choose a repository before saving its toolkit preference.', repositories=sorted(names))
+    forge = request.get('forge')
     if identity:
         from .review_target import project_for
-        identity = project_for(identity, request.get('forge')).repository
+        project = project_for(identity, forge)
+        identity, forge = project.repository, project.forge
     path = state_root() / "toolkits" / (digest([common, identity]) + ".json")
     with locked(path.with_suffix(".lock")):
         if "toolkit" in request:
             if request["toolkit"] not in ("reviewer", "owner"):
                 raise ApiError("invalid_request", "Choose Reviewer or Owner.")
             write_json(path, {"toolkit": request["toolkit"]})
-        return read_json(path, {"toolkit": "reviewer"})
+        return {**read_json(path, {"toolkit": "reviewer"}), "branch_sync": forge == "github"}
 
 
 def fingerprint(item, viewer=None):

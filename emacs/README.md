@@ -43,6 +43,21 @@ menu shows the target PR. A sole old saved review is never selected automaticall
 If there are several repository remotes, choose which repository to list. Use `o`
 in the list to open a known PR number. `C-u M-x magit-auto-review` accepts a PR
 number or URL directly.
+
+Opening a GitHub PR checks asynchronously whether its branch contains the current
+base. If the branch is behind, Emacs offers to prepare an update in a separate
+local checkout. Decline to open your remembered toolkit immediately. If GitHub
+is unavailable, Emacs reports the error and opens the toolkit.
+
+In the branch sync buffer, `m` configures two distinct Codex reviewers and a
+conflict fixer for the repository. The fixer defaults to the first reviewer.
+These choices also supply defaults for `bin/sync-pr`. After preparation,
+`d` shows the resulting PR diff. Review the push destination, commits, and any
+follow-up comment, then press `p` or `C-c C-c` to push and continue to the
+toolkit. Press `q` to continue with the candidate saved locally. Reopening the
+PR offers the saved candidate when it still matches the PR. A retryable review
+can be resumed with `r`. Both toolkits also offer **Branch sync** on `Z` in
+their actions menu.
 Opening from a Forge PR still opens that PR directly. Merely opening a buffer
 never invokes a model or contacts GitHub; the list shows when it was last checked.
 A failed GitHub refresh retains the saved list and reports the error.

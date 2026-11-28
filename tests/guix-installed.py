@@ -75,8 +75,8 @@ def check_backend(program):
         # sync-pr reruns checks through the pr-review of its own installation,
         # with the packaged Git and GitHub CLI ahead of host tools.
         sync = json.loads(invoke([sys.executable, '-c',
-            'import json, runpy, shutil, sys; cli = runpy.run_path(sys.argv[1]); '
-            'print(json.dumps({"cli": cli["environment_cli"](), '
+            'import json, runpy, shutil, sys; runpy.run_path(sys.argv[1]); from pr_review.branch_sync.core import environment_cli; '
+            'print(json.dumps({"cli": environment_cli(), '
             '"tools": {n: shutil.which(n) for n in ("git", "gh", "codex")}}))', str(host / 'sync-pr')]))
         assert sync['cli'] == str(program), sync
         for name in ('git', 'gh'):

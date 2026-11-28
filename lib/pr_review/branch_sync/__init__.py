@@ -1,0 +1,1 @@
+"""GitHub PR branch synchronization."""

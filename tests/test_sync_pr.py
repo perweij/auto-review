@@ -5,7 +5,6 @@ import json
 import os
 import re
 from pathlib import Path
-import runpy
 import shlex
 import subprocess
 import sys
@@ -14,7 +13,9 @@ import unittest
 from unittest.mock import Mock, patch
 
 SCRIPT = Path(__file__).resolve().parents[1] / "bin" / "sync-pr"
-cli = runpy.run_path(str(SCRIPT))
+sys.path.insert(0, str(SCRIPT.parents[1] / "lib"))
+from pr_review.branch_sync import core
+cli = vars(core)
 sync = cli["sync"]
 Refusal = cli["Refusal"]
 
@@ -93,7 +94,8 @@ output.write_text(json.dumps(answer))
         self.repo = self.root / "work"
         self.repo.mkdir()
         env = patch.dict(os.environ, PATH=str(self.root) + ":" + os.environ["PATH"],
-                         GIT_CONFIG_GLOBAL=str(self.root / "gitconfig"), TEST_ROOT=tmp.name)
+                         GIT_CONFIG_GLOBAL=str(self.root / "gitconfig"), TEST_ROOT=tmp.name,
+                         XDG_STATE_HOME=str(self.root / "state"))
         env.start()
         self.addCleanup(env.stop)
         # The wrapper isolates Git's environment. HOME supplies identity in its temporary clone.
@@ -114,7 +116,14 @@ output.write_text(json.dumps(answer))
         self.git("push", str(self.remote), "main", "topic")
         self.meta()
         self.stub("gh", """
-if sys.argv[1:3] == ['pr', 'view']:
+if 'graphql' in sys.argv and any('baseRefOid' in arg for arg in sys.argv):
+    meta = json.loads((root / 'meta').read_text())
+    print(json.dumps({'data': {'repository': {'pullRequest': {'state': 'OPEN',
+        'baseRefOid': meta['base']['sha'], 'headRefOid': meta['head']['sha'], 'baseRefName': 'main',
+        'headRefName': 'topic', 'author': {'login': 'me'}, 'viewerDidAuthor': True}}}}))
+elif any('/compare/' in arg for arg in sys.argv):
+    print(json.dumps({'behind_by': 1}))
+elif sys.argv[1:3] == ['pr', 'view']:
     print('https://github.com/org/repo/pull/421')
 elif 'graphql' in sys.argv:
     own = not (root / 'foreign').exists()
@@ -163,6 +172,58 @@ else:
 
     def tip(self):
         return self.git("--git-dir", str(self.remote), "rev-parse", "topic")
+
+    def sync_api(self, command, error=None, **options):
+        request = dict(protocol=1, command='sync-' + command, repository='github.com/org/repo',
+                       pr=421, **options)
+        proc = subprocess.run([str(SCRIPT.with_name('pr-review')), 'api'], cwd=self.repo,
+                              input=json.dumps(request), capture_output=True, text=True)
+        event = json.loads(proc.stdout.splitlines()[-1])
+        if error:
+            self.assertEqual(event['error']['code'], error, event)
+            return event['error']
+        self.assertEqual(event['type'], 'result', event)
+        return event['result']
+
+    def test_protocol_prepare_reopen_publish(self):
+        self.write("one\ntwo\nadded\n")
+        self.head = self.git("rev-parse", "HEAD")
+        self.git("push", str(self.remote), "topic")
+        self.meta()
+        # A fast-forward candidate exercises transport and retention without a model.
+        self.git("--git-dir", str(self.remote), "update-ref", "refs/heads/main", self.head)
+        self.base = self.head
+        self.head = self.git("rev-parse", "HEAD^")
+        self.git("--git-dir", str(self.remote), "update-ref", "refs/heads/topic", self.head)
+        self.meta()
+        with patch.dict(os.environ, XDG_STATE_HOME=str(self.root / 'state')):
+            self.sync_api('configure', reviewers=['first:low', 'second:high'])
+            self.sync_api('configure', reviewers=['first:low', 'first:high'], error='invalid_request')
+            self.assertEqual(self.sync_api('settings')['reviewers'], ['first:low', 'second:high'])
+            self.assertEqual(self.sync_api('status')['behind'], 1)
+            self.sync_api('prepare', head='stale', base=self.base, error='stale_source')
+            candidate = self.sync_api('prepare', head=self.head, base=self.base)
+            self.assertTrue(candidate['ready'])
+            self.assertEqual(self.tip(), self.head)
+            self.assertEqual(self.sync_api('prepare', head=self.head, base=self.base), candidate)
+            self.assertEqual(self.sync_api('status')['retained'], candidate)
+            self.sync_api('publish', operation='stale', error='stale_source')
+            self.sync_api('publish', operation=candidate['operation'])
+            self.assertEqual(self.tip(), self.base)
+            self.assertFalse(self.sync_api('status')['retained'])
+
+    def test_protocol_retains_and_retries_failed_reviewer(self):
+        self.merge_trial("fail-first")
+        self.sync_api('configure', reviewers=['first:low', 'second:high'])
+        error = self.sync_api('prepare', head=self.head, base=self.base, error='sync_failed')
+        self.assertIn('ready', error)
+        self.assertFalse(error['ready'], error)
+        self.assertEqual(self.sync_api('status')['retained']['operation'], error['operation'])
+        (self.root / 'retry').touch()
+        candidate = self.sync_api('retry', operation=error['operation'])
+        self.assertTrue(candidate['ready'])
+        self.assertIn('Approved by first:low, second:high', candidate['verification'])
+        self.assertEqual(self.tip(), self.head)
 
     def test_foreign_pr_requires_explicit_override(self):
         (self.root / "foreign").touch()
@@ -251,7 +312,7 @@ else:
         output = io.StringIO()
         with patches, contextlib.redirect_stdout(output):
             sync(self.args)
-        self.assertIn(f"Publish with: {shlex.join([sys.argv[0], '--push', str(checkout)])}\n", output.getvalue())
+        self.assertIn(f"Publish with: {shlex.join([str(SCRIPT), '--push', str(checkout)])}\n", output.getvalue())
         record = json.loads((checkout / ".git/sync-pr-ready.json").read_text())
         self.stub("codex", "sys.exit('must not call providers during push')")
         def publish(*arguments, cwd=None):

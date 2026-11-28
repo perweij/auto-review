@@ -1863,6 +1863,7 @@ reviewer slots must be a vector so settings saves keep final_review intact."
     ("w" "Open checkout" magit-auto-review-owner-open-checkout)
     ("g" "Reload / check local commits" magit-auto-review-owner-refresh)
     ("G" (lambda () (concat "Fetch " (magit-auto-review--forge-label))) magit-auto-review-owner-fetch)
+    ("Z" "Branch sync" magit-auto-review-branch-sync :if (lambda () (not (magit-auto-review--gitlab-p))))
     ("M" "Select toolkit" magit-auto-review-select-toolkit)
     ("K" "Cancel operation" magit-auto-review-owner-cancel)
     ("L" "Progress" magit-auto-review-owner-log)

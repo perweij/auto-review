@@ -743,7 +743,10 @@ Ask which session to open when more than one matches.  Discovery is local."
             (and choices (completing-read "Repository: " choices nil t))
             (user-error "Choose a checkout with a GitHub remote or saved review")))))
 
-(defun magit-auto-review--open-pr (directory number &optional repository forge)
+(autoload 'magit-auto-review-sync-entry "magit-auto-review-sync")
+(autoload 'magit-auto-review-branch-sync "magit-auto-review-sync")
+
+(defun magit-auto-review--open-pr (directory number &optional repository forge skip-sync)
   "Open NUMBER using the remembered toolkit for DIRECTORY and REPOSITORY."
   (let* ((context (when (or (not repository) (equal forge "gitlab")
                             (string-prefix-p "gitlab.com/" (or repository "")))
@@ -752,14 +755,20 @@ Ask which session to open when more than one matches.  Discovery is local."
     (setq number (or (alist-get 'pr context) number)
           repository (or (alist-get 'repository context)
                          (magit-auto-review--toolkit-repository directory repository)))
-    (let ((choice (magit-auto-review--call `((command . "toolkit") (forge . ,kind)
-                                            (cwd . ,directory) (repository . ,repository)))))
-      (if (equal (alist-get 'toolkit choice) "owner")
-          (progn (require 'magit-auto-review-owner)
-                 (if (equal kind "gitlab")
-                     (magit-auto-review-owner-open directory number repository kind)
-                   (magit-auto-review-owner-open directory number repository)))
-        (magit-auto-review--open-review-pr directory number repository context)))))
+    (let* ((choice (magit-auto-review--call
+                    `((command . "toolkit") (forge . ,kind) (cwd . ,directory) (repository . ,repository))))
+           (open-toolkit
+            (lambda ()
+              (if (equal (alist-get 'toolkit choice) "owner")
+                  (progn
+                    (require 'magit-auto-review-owner)
+                    (if (equal kind "gitlab")
+                        (magit-auto-review-owner-open directory number repository kind)
+                      (magit-auto-review-owner-open directory number repository)))
+                (magit-auto-review--open-review-pr directory number repository context)))))
+      (if (and (not skip-sync) (equal kind "github") (eq t (alist-get 'branch_sync choice)))
+          (magit-auto-review-sync-entry directory repository number open-toolkit)
+        (funcall open-toolkit)))))
 
 (defun magit-auto-review-select-toolkit ()
   "Select and remember a toolkit, retaining existing workflow buffers."
@@ -771,7 +780,7 @@ Ask which session to open when more than one matches.  Discovery is local."
          (choice (completing-read "Toolkit: " '("Reviewer" "Owner") nil t)))
     (magit-auto-review--call `((command . "toolkit") (cwd . ,directory)
                               (forge . ,magit-auto-review--forge) (repository . ,repository) (toolkit . ,(downcase choice))))
-    (if number (magit-auto-review--open-pr directory number repository magit-auto-review--forge)
+    (if number (magit-auto-review--open-pr directory number repository magit-auto-review--forge t)
       (let ((magit-auto-review--repository repository))
         (magit-auto-review-pull-requests directory)))))
 

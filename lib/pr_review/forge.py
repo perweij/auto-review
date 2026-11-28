@@ -245,12 +245,14 @@ def capabilities(kind=None, toolkit=None):
     if toolkit not in (None, 'reviewer', 'owner'):
         raise ApiError('invalid_request', 'Choose Reviewer or Owner capabilities.')
     env_commands = ['environment-' + action for action in ('show', 'save', 'generate', 'apply')]
+    sync_commands = (['sync-' + action for action in ('status', 'settings', 'configure', 'prepare', 'retry', 'publish')]
+                     if kind != 'gitlab' else [])
     if toolkit == 'owner':
         from .owner import COMMANDS
         return dict(protocol=1, features=['environment-profiles', 'owner', 'toolkits', 'replies', 'thread-state',
                     'fixing', 'operations', 'report-publication'] +
-                    (['pull-requests'] if kind != 'gitlab' else ['prepared-publication-preview']),
-                    commands=[*env_commands, *COMMANDS, 'cancel', 'models', 'capabilities'] + (['pull-requests'] if kind != 'gitlab' else []),
+                    (['pull-requests', 'branch-sync'] if kind != 'gitlab' else ['prepared-publication-preview']),
+                    commands=[*sync_commands, *env_commands, *COMMANDS, 'cancel', 'models', 'capabilities'] + (['pull-requests'] if kind != 'gitlab' else []),
                     placements=['reply', 'timeline'] if kind != 'gitlab' else ['reply'], verdicts=[])
     features = ['environment-profiles', 'report-publication', 'generations', 'inline-context', 'drafts', 'history',
                 'inline-publication', 'operations', 'conversations', 'automatic-review',
@@ -264,7 +266,8 @@ def capabilities(kind=None, toolkit=None):
         commands += ['toolkit', 'owner-import']
     else:
         from .owner import COMMANDS
-        features += ['followup', 'review-status', 'pull-requests', 'toolkits', 'owner',
+        commands += sync_commands
+        features += ['branch-sync', 'followup', 'review-status', 'pull-requests', 'toolkits', 'owner',
                      'suggested-changes', 'issue-workflow', 'replies', 'thread-state', 'verdicts']
         commands += ['pull-requests', 'verify-suggestions', 'adapt', 'thread-state', 'followup',
                      'issue-run', 'issue-read', 'issue-eligibility', 'issue-recover', *COMMANDS]

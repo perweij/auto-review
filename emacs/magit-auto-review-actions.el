@@ -994,6 +994,7 @@
     ("i" "Mark changed discussion as inspected" magit-auto-review-acknowledge :if magit-auto-review--attention-p)
     ("b" (lambda () (format "Open comment / %s on %s" (magit-auto-review--change-label) (magit-auto-review--forge-label))) magit-auto-review-browse)]
    ["Review"
+    ("Z" "Branch sync" magit-auto-review-branch-sync :if (lambda () (not (magit-auto-review--gitlab-p))))
     ("M" "Select toolkit" magit-auto-review-select-toolkit :if (lambda () (magit-auto-review--supports-p "toolkits")))
     ("B" "Repository pull requests" magit-auto-review-pull-requests :if (lambda () (magit-auto-review--supports-p "pull-requests")))
     ("g" "Refresh results (history stays pinned)" magit-auto-review-refresh :if (lambda () magit-auto-review--review))

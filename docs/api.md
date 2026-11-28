@@ -172,6 +172,25 @@ or `discovery_timeout` codes. Send TERM to its API process to cancel; the backen
 terminates the provider process group and reaps its child. Discovery has its own
 process lifecycle and does not occupy the review-operation slot.
 
+## GitHub branch sync
+
+Both toolkits advertise the `branch-sync` feature. Send the selected `repository`
+and `pr` with every sync request. The toolkit preference response also includes
+`branch_sync` for clients checking support while opening a PR.
+
+| Command | Additional request fields | Result |
+| --- | --- | --- |
+| `sync-status` | | Current GitHub PR state, head and base OIDs, author, and `behind` count for open PRs. `retained` identifies a matching saved operation when available. |
+| `sync-settings` | | Effective repository reviewer and fixer choices. |
+| `sync-configure` | `reviewers`, optional `fixer` | Save two distinct Codex models as `MODEL:EFFORT` values. A null fixer follows the first reviewer. |
+| `sync-prepare` | `head`, `base` from status | Prepare locally and return the candidate, push destination, verification summary, follow-up text, checkout and opaque `operation`. |
+| `sync-retry` | `operation` | Resume a retryable review in its retained checkout. |
+| `sync-publish` | `operation` | Push the prepared commit with a lease and post its reviewed follow-ups. |
+
+Preparation, retry, and publication accept `force: true` after the user confirms
+another author's branch. They emit progress while running. A failed operation
+can include a log path and retained candidate or retry details in its error.
+
 ## Owner toolkit
 
 Protocol 1 advertises additive `toolkits` and `owner` capabilities. Reviewer
