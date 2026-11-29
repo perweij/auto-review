@@ -33,6 +33,27 @@ def task_cases(task):
     return copy.deepcopy(task.get('verification_cases', []))
 
 
+def check_recovery_compatibility(plan, retained):
+    """Reject a new repair plan that omits or contradicts an existing case."""
+    if not retained:
+        return
+    checked = plan.get('case_compatibility')
+    if not isinstance(checked, dict) or checked.keys() != retained.keys():
+        raise ApiError('invalid_plan', 'Assess compatibility with every retained verification case.')
+    conflicts = []
+    for cid, row in checked.items():
+        if not isinstance(row, dict) or not isinstance(row.get('behavior'), str) or not row['behavior'].strip():
+            raise ApiError('invalid_plan', 'Describe the proposed behavior for retained case ' + cid)
+        if row.get('effect') == 'conflicts':
+            conflicts.append(f"{cid}: expected {retained[cid]['expected']} Proposed: {row['behavior']}")
+        elif row.get('effect') != 'preserved':
+            raise ApiError('invalid_plan', 'Classify the compatibility of retained case ' + cid)
+    if conflicts:
+        raise ApiError('invalid_plan', 'Repair conflicts with retained cases: ' + ' · '.join(conflicts)
+                       + '. Preserve the expected behavior or return clarify with the decision needed.',
+                       contract_conflict=True)
+
+
 def recovery_cases(task, plan):
     """Preserve the task's original requirements and append new planned cases."""
     original = task_cases(task)

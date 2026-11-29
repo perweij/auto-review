@@ -23,6 +23,17 @@ def result(required, status='tested', complete=True):
 
 
 class ContractTest(unittest.TestCase):
+    def test_recovery_requires_a_compatible_behavior_for_each_retained_case(self):
+        retained = {'resume': case('resume')}
+        for checked in ({}, {'unknown': {}}, {'resume': {'effect': 'preserved', 'behavior': ''}}):
+            with self.subTest(checked=checked), self.assertRaises(ApiError):
+                contracts.check_recovery_compatibility({'case_compatibility': checked}, retained)
+        with self.assertRaises(ApiError) as error:
+            contracts.check_recovery_compatibility({'case_compatibility': {
+                'resume': {'effect': 'conflicts', 'behavior': 'Show a neutral notice'}}}, retained)
+        self.assertTrue(error.exception.details['contract_conflict'])
+        self.assertIn('Show a neutral notice', str(error.exception))
+
     def test_cases_distinguish_preserved_and_intentional_changes(self):
         self.assertEqual(2, len(contracts.cases([case(),case('new','change')])))
         for invalid in ([case(),case()], [{**case(),'basis':''}], [case(str(i)) for i in range(9)]):

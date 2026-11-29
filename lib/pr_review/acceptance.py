@@ -554,7 +554,8 @@ class OwnerAdapter(AcceptanceAdapter):
 
     def synthesis_context(self):
         previous = self.batch.get('review') or {}
-        earlier = ({'summary': previous.get('summary'), 'blocking': previous.get('blocking', [])}
+        earlier = ({'summary': previous.get('summary'), 'blocking': previous.get('blocking', []),
+                    'repair_basis': previous.get('repair_basis', [])}
                    if previous.get('complete') is True and previous.get('blocking') else None)
         implementer = [{'task': t['id'], 'rationale': t.get('rationale'), 'expected': t.get('expected'),
                         'implementation': {k: t.get('implementation', {}).get(k) for k in ('summary', 'checks', 'outcomes')}}
@@ -587,7 +588,7 @@ class OwnerAdapter(AcceptanceAdapter):
         if any(f['validity'] == 'UNVERIFIED' for f in blockers):
             raise ApiError('invalid_result', 'A repair requires confirmed or source-traced behavior.')
         owner_scope.validate(rows, [f['id'] for f in blockers],
-                             owner_scope.contract(self.batch), self.keys())
+                             owner_scope.contract(self.batch), self.keys(), require_reproducer=new)
         validate_escalations(escalations, blockers, earlier_rounds(self.batch))
         return result
 

@@ -21,7 +21,9 @@ class RecoveryTest(unittest.TestCase):
 
     def split(self, *args):
         if args[3] == 'plan':
-            return {'decision': 'repair', 'basis': 'Use a targeted fix', 'tasks': [dict(id='t' + str(i), items=[item['key']], depends_on=[],
+            return {'decision': 'repair', 'basis': 'Use a targeted fix',
+                    'case_compatibility': {c['id']: dict(effect='preserved', behavior=c['expected']) for c in args[4].get('automatic_recovery', {}).get('verification_cases', [])},
+                    'tasks': [dict(id='t' + str(i), items=[item['key']], depends_on=[],
                                    rationale='Independent fix', expected=[dict(item=item['key'], outcome='fixed')])
                               for i, item in enumerate(args[4]['feedback'])]}
         return self.t.model(*args)
@@ -78,8 +80,11 @@ class RecoveryTest(unittest.TestCase):
             if role == 'review' and first:
                 result['blocking'] = ['Same failing behavior']
             return result
-        with patch('pr_review.owner_providers.invoke', side_effect=model):
+        with patch('pr_review.owner_providers.invoke', side_effect=model), patch.object(owner_fixes, 'emit') as progress:
             view = self.t.fix(auto_commit=True)
+        messages = [c.kwargs['message'] for c in progress.call_args_list]
+        self.assertTrue(any('Holding task p1-t0 (finding 1)' in m for m in messages))
+        self.assertIn('Continuing independent task p1-t1 (finding 2) after holding p1-t0.', messages)
         batch = view['batches'][-1]
         self.assertIn('Repair loop', batch['error'])
         self.assertEqual([t['status'] for t in batch['tasks']], ['needs_attention', 'complete'])
@@ -87,6 +92,14 @@ class RecoveryTest(unittest.TestCase):
         self.t.calls.clear()
         self.t.request('owner-fix', batch=batch['id'])
         self.assertFalse(self.t.calls)
+
+    def test_replan_carries_only_applicable_probes_with_held_tree(self):
+        a = dict(kind='feedback', reference='a', reproducer='First recipe')
+        b = dict(kind='feedback', reference='b', reproducer='Second recipe')
+        task = dict(id='t1', items=['a', 'b'], status='needs_attention',
+                    held_checkpoint={'tree': 'held'}, review={'repair_basis': [a, b]})
+        self.assertEqual(owner_fixes.prior_probes([task], ['a']), [dict(task='t1', tree='held', evidence=a)])
+        self.assertEqual(owner_fixes.prior_probes([task], ['c']), [])
 
     def test_new_blockers_each_round_converge_on_passing_cases_after_plan_budget(self):
         # Each review reports a new state of the same behavior, so no signature repeats.
@@ -122,15 +135,24 @@ class RecoveryTest(unittest.TestCase):
         rounds = iter(range(100))
         case = dict(id='retry-advice', scenario='Exhaust memory on resume', expected='Resume advice',
                     basis='Selected feedback', intent='change')
-        converging = []
+        converging, corrections = [], []
+        probe = 'Create an incomplete run, hold its database lock, interrupt the CLI, then try the suggested command.'
         def model(session, state, batch, role, data):
             if role == 'plan':
                 plan = self.split(session, state, batch, role, data)
                 plan['tasks'][0]['verification_cases'] = [case]
+                if data.get('automatic_recovery') and not corrections:
+                    if data.get('plan_correction'):
+                        corrections.append(data['plan_correction']['error'])
+                    else:
+                        plan['case_compatibility']['retry-advice'] = dict(effect='conflicts', behavior='No advice')
                 return plan
             result = self.t.model(session, state, batch, role, data)
             first = data['feedback'][0]['key'] == 'thread:T1' and not data.get('scope')
             if role == 'fix':
+                if data.get('recovery_plan'):
+                    self.assertEqual(data['recovery_plan']['case_compatibility']['retry-advice']['effect'], 'preserved')
+                    self.assertEqual(data['review_findings']['repair_basis'][0]['reproducer'], probe)
                 if data.get('convergence'):
                     converging.append(data['convergence'])
                 result['case_results'] = [dict(id=c['id'], status='tested', evidence='Claimed')
@@ -140,14 +162,91 @@ class RecoveryTest(unittest.TestCase):
                                           for c in data.get('verification_cases', [])]
                 if first:
                     result['blocking'] = [f'Retry advice still wrong in state {next(rounds)}']
+                    result['repair_basis'] = fixtures.scope_basis(result['blocking'], data['feedback'][0]['key'])
+                    result['repair_basis'][0]['reproducer'] = probe
+                    if data.get('previous_blockers'):
+                        self.assertEqual(data['previous_blockers'][0]['reproducer'], probe)
             return result
         with patch('pr_review.owner_providers.invoke', side_effect=model):
             batch = self.t.fix(auto_commit=True)['batches'][-1]
         self.assertEqual([owner_fixes.CONVERGENCE] * owner_fixes.MAX_CONVERGING_REPAIRS, converging)
+        self.assertEqual(len(corrections), 1)
+        self.assertIn('retry-advice', corrections[0])
         task = batch['tasks'][0]
         self.assertEqual('needs_attention', task['status'])
         self.assertIn('Required verification still failing after 3 converging repairs', batch['error'])
         self.assertEqual('complete', batch['tasks'][1]['status'])
+
+    def test_fresh_evidence_allows_successive_repairs_beyond_convergence_limit(self):
+        self.exercise_progress_review(approve=True)
+
+    def test_planner_can_reject_apparently_new_evidence_at_the_limit(self):
+        self.exercise_progress_review(approve=False)
+
+    def exercise_progress_review(self, *, approve):
+        case = dict(id='resume', scenario='Interrupt a batch', expected='Suggest usable resume',
+                    basis='Selected feedback', intent='change')
+        probes = ['Interrupt while the checkpoint is unreadable.',
+                  'Hold BEGIN EXCLUSIVE and interrupt, then try resume while locked.',
+                  'Release the lock, interrupt again and resume the same checkpoint.']
+        decisions, dispatched = [], []
+        def model(session, state, batch, role, data):
+            first = data['feedback'][0]['key'] == 'thread:T1' and not data.get('scope')
+            if role == 'plan':
+                plan = self.split(session, state, batch, role, data)
+                plan['tasks'][0]['verification_cases'] = [case]
+                recovery = data.get('automatic_recovery', {})
+                if 'progress_review' in recovery:
+                    decisions.append(recovery['findings']['repair_basis'][0]['reproducer'])
+                    self.assertTrue(recovery['progress_review']['earlier_evidence'])
+                    if not approve:
+                        return dict(decision='repeated_failure', basis='Equivalent to the previous lock probe.', tasks=[])
+                    plan['basis'] = 'Replay ' + decisions[-1]
+                return plan
+            result = self.t.model(session, state, batch, role, data)
+            result['case_results'] = [dict(id=c['id'], status='tested', evidence='Checked')
+                                      for c in data.get('verification_cases', [])]
+            if first and role == 'fix' and decisions:
+                dispatched.append(data['review_findings']['repair_basis'][0]['reproducer'])
+                self.assertEqual(data['verification_cases'], [case])
+            if first and role == 'review' and len(dispatched) < 2:
+                task = batch['tasks'][0]
+                at_limit = task.get('converging_repairs', 0) == owner_fixes.MAX_CONVERGING_REPAIRS
+                result['blocking'] = ['Checkpoint unavailable' if at_limit else f"Failure after repair {task['repairs']}"]
+                result['case_results'][0]['status'] = 'failed'
+                result['repair_basis'] = fixtures.scope_basis(result['blocking'], 'thread:T1')
+                result['repair_basis'][0]['reproducer'] = probes[1 + len(dispatched) if at_limit else 0]
+            return result
+        with patch('pr_review.owner_providers.invoke', side_effect=model):
+            batch = self.t.fix(auto_commit=True)['batches'][-1]
+        self.assertEqual(decisions, probes[1:] if approve else probes[1:2])
+        self.assertEqual(dispatched, decisions if approve else [])
+        self.assertEqual(batch['status'], 'ready' if approve else 'paused')
+
+    def test_persistently_conflicting_plan_holds_only_that_task(self):
+        case = dict(id='resume', intent='preserve', scenario='Usable checkpoint', expected='Offer resume',
+                    basis='Original feedback')
+        def model(session, state, batch, role, data):
+            if role == 'plan':
+                plan = self.split(session, state, batch, role, data)
+                plan['tasks'][0]['verification_cases'] = [case]
+                if data.get('automatic_recovery'):
+                    plan['case_compatibility']['resume'] = dict(effect='conflicts', behavior='Always show neutral notice')
+                return plan
+            result = self.t.model(session, state, batch, role, data)
+            self.assertNotIn('recovery_plan', data)
+            required = data.get('verification_cases', [])
+            result['case_results'] = [dict(id=c['id'], status='tested', evidence='Checked') for c in required]
+            if role == 'review' and required:
+                result['case_results'][0]['status'] = 'failed'
+                result['blocking'] = ['Resume advice incorrect']
+            return result
+        with patch('pr_review.owner_providers.invoke', side_effect=model):
+            batch = self.t.fix(auto_commit=True)['batches'][-1]
+        self.assertEqual(['needs_attention', 'complete'], [t['status'] for t in batch['tasks']])
+        self.assertIn('Offer resume', batch['error'])
+        self.assertIn('Always show neutral notice', batch['error'])
+        self.assertEqual(2, len(batch['plan_rejections']))
 
     def test_incomplete_verification_retries_same_candidate(self):
         for stage in ('task', 'combined'):

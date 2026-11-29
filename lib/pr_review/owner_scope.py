@@ -14,7 +14,11 @@ POLICY = (
     "A new test, implementation choice or documentation promise made during repair cannot authorize itself. "
     "Report optional improvements as nonblocking observations. Use a clarification when a material consequence "
     "requires a product decision. If a necessary original reference is unavailable, identify the gap. "
-    "Consider simplifying the repair that created the obligation."
+    "Consider simplifying the repair that created the obligation. "
+    "For each blocker, put self-contained reproduction steps in repair_basis.reproducer: include "
+    "setup, the exact focused command and fixture name or literal minimal scratch script, expected and observed "
+    "results. For a source-traced blocker, name the files, symbols and steps to trace instead. "
+    "Avoid references that require a temporary scratch file after this call.\n"
 )
 
 
@@ -31,7 +35,7 @@ def remember_observations(batch, report):
 
 def extend_schema(schema):
     text = {'type': 'string'}
-    fields = {k: text for k in ('blocker', 'reference', 'source', 'scenario', 'impact')}
+    fields = {k: text for k in ('blocker', 'reference', 'source', 'scenario', 'impact', 'reproducer')}
     fields['kind'] = {'type': 'string', 'enum': ['feedback', 'requirement', 'regression']}
     schema['properties']['repair_basis'] = {'type': 'array', 'items': {
         'type': 'object', 'properties': fields, 'required': list(fields), 'additionalProperties': False}}
@@ -39,7 +43,7 @@ def extend_schema(schema):
     return schema
 
 
-def validate(rows, blockers, scope, keys):
+def validate(rows, blockers, scope, keys, *, require_reproducer=False):
     def invalid(message):
         raise ApiError('invalid_result', 'Invalid repair_basis: ' + message, repair_scope=True)
 
@@ -55,6 +59,8 @@ def validate(rows, blockers, scope, keys):
         fields = ('kind', 'blocker', 'reference', 'source', 'scenario', 'impact')
         if not isinstance(row, dict) or any(not isinstance(row.get(k), str) or not row[k].strip() for k in fields):
             invalid('include the basis kind, blocker, reference, source, scenario and impact')
+        if require_reproducer and (not isinstance(row.get('reproducer'), str) or not row['reproducer'].strip()):
+            invalid('supply replayable steps or a source trace for each blocker')
         if row['reference'] not in references.get(row['kind'], set()) or row['blocker'] in seen:
             invalid(f"unknown reference or duplicate blocker for {row['blocker']}")
         if row['kind'] == 'requirement':

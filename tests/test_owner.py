@@ -27,6 +27,21 @@ REAL_INVOKE = owner_providers.invoke
 REAL_PREFLIGHT = owner_providers.preflight
 
 
+class FindingProgressTest(unittest.TestCase):
+    def test_completed_remaining_and_active_use_selection_positions(self):
+        batch = dict(items=['a', 'b', 'c', 'd', 'e'], tasks=[
+            dict(items=['a', 'b'], status='complete'),
+            dict(items=['d', 'b'], status='reviewing'),
+            dict(items=['c'], status='skipped'),
+            dict(items=['e'], status='queued')])
+        self.assertEqual(owner_providers.finding_progress(batch, ['d', 'b']),
+                         '[Items completed: 1 · Items left: 2, 4, 5 · Active now: 2, 4 · Skipped: 3]')
+
+    def test_planning_before_tasks_exist(self):
+        batch = dict(items=['a', 'b'])
+        self.assertEqual(owner_providers.finding_progress(batch, batch['items']),
+                         '[Items completed: none · Items left: all 2 · Active now: all 2]')
+
 
 def scope_basis(blockers, key):
     """Repair authority that lets a saved rejection dispatch a repair on resume."""
@@ -113,7 +128,12 @@ class OwnerTest(unittest.TestCase):
         self.calls.append((role, context))
         keys = [i["key"] for i in context["feedback"]]
         if role == "plan":
-            return {"tasks": [{"id": "shared", "items": keys, "depends_on": [], "rationale": "Shared implementation", "expected": [{"item": k, "outcome": "Concern addressed"} for k in keys]}]}
+            plan = {"tasks": [{"id": "shared", "items": keys, "depends_on": [], "rationale": "Shared implementation",
+                               "expected": [{"item": k, "outcome": "Concern addressed"} for k in keys]}]}
+            if recovery := context.get("automatic_recovery"):
+                plan["case_compatibility"] = {
+                    c["id"]: dict(effect="preserved", behavior=c["expected"]) for c in recovery["verification_cases"]}
+            return plan
         if role == "fix":
             (Path(state["worktree"]) / "source.txt").write_text("fixed\n")
             (Path(state["worktree"]) / "new.txt").write_text("new test fixture\n")
@@ -1994,6 +2014,23 @@ class OwnerTest(unittest.TestCase):
             self.assertEqual(prompt, "Instructions\n" + json.dumps(context, ensure_ascii=True))
             self.assertIsNone(root)
             self.assertFalse((Path(tmp) / "context").exists())
+
+    def test_large_repair_keeps_prior_work_available_on_demand(self):
+        entry = dict(tree='candidate', plan={'basis': 'Preserve retry', 'tasks': [{'rationale': 'Check the lock'}]},
+                     evidence={'blocking': ['Locked'], 'checks': ['original command']})
+        data = dict(task_diff='focused', batch_diff='full', completed_tasks=['done'],
+                    automatic_recovery={'previous_approaches': [entry]})
+        with tempfile.TemporaryDirectory() as tmp, patch.object(owner_providers, 'INLINE_CONTEXT_CHARS', 1):
+            _, root = owner_providers.context_prompt('Instructions', data, Path(tmp))
+            entries = {row['field']: row for row in read_json(root / 'index.json')}
+            self.assertTrue(entries['batch_diff']['background'])
+            self.assertTrue(entries['completed_tasks']['background'])
+            self.assertNotIn('background', entries['task_diff'])
+            self.assertTrue(entries['full_previous_approaches']['background'])
+            self.assertEqual(read_json(entries['full_previous_approaches']['files'][0]), entry)
+            concise = read_json(entries['automatic_recovery']['files'][0])
+            self.assertEqual(concise['previous_approaches'][0]['blockers'], ['Locked'])
+            self.assertEqual(data['automatic_recovery']['previous_approaches'], [entry])
 
     def test_orphaned_attempt_is_recorded_and_not_blindly_replayed(self):
         self.fix()

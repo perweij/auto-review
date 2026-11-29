@@ -202,7 +202,7 @@ Owner headings use separate customizable faces:
 | `i` / `h` | Acknowledge inspected feedback/context / finish feedback or a verified fix locally |
 | `k` / `U` | Defer / restore feedback locally |
 | `r` / `A` | Resume the selected batch / explicitly adopt manual changes and reverify |
-| `p` / `? S` | Replan unfinished work / skip the selected task and resume |
+| `p` / `? S` | Replan and resume unfinished work / skip the selected task and resume |
 | `d` / `C-u d` | Saved logical fix/task/batch diff / current partial changes since its checkpoint |
 | `m` / `C-u m` | Prepare the selected logical fix or next batch commit / inspect Magit without staging |
 | `C-u f` | Fix/review the item or group, then automatically commit and stage replies |
@@ -230,10 +230,10 @@ successful fixer. Review can use disposable Git fixtures outside the checkout.
 Concrete defects, including failing regression tests, request changes and enter
 the bounded repair pass instead. An unchanged completed rejection resumes with
 its saved findings if a repair remains. A second task repair requires a changed
-tree and independently reviewed progress on blockers, feedback items, or existing cases. An exhausted repair budget needs
-inspected/adopted corrections or explicit replanning. After final recovery stops,
+tree and independently reviewed progress on blockers, feedback items, or existing cases. In automatic mode, new verification evidence can keep a repair running beyond
+the usual limit. The log records why the planner expects the next repair to help. After final recovery stops,
 `r` retries it while preserving completed and skipped tasks. If selected feedback
-changed, inspect it and use `p` to replan.
+changed, inspect it and use `p` to replan and resume.
 Other operations retain explicit completion and stopped/error messages.
 
 Owner `F` is unbound; interactive provider handoff is deferred. Reviewer `F`
@@ -283,9 +283,16 @@ After a pause, inspect the saved patch with `d`, current partial changes with
 `C-u d`, and the full worktree/index with `m`. `A` accepts inspected edits for
 reverification without moving the original batch baseline. Unstage code before
 resuming; source is preserved. `p` replans changed or unfinished feedback against
-accumulated edits. Skipped prerequisites block dependent tasks. Changed HEAD
+accumulated edits, then automatically resumes execution. Skipped prerequisites block dependent tasks. Changed HEAD
 requires manual reconciliation and a new batch. A running buffer can be left
 with `q` or by switching toolkits; cancel with `K` before killing it.
+
+The pause summary counts both tasks and original findings. When Owner holds a
+failed task and continues independent work, the progress log names both tasks.
+Expand **Verification and task details** in the batch to see the held candidate
+and the reviewer's reproduction steps. A recovery plan must explain how its
+repair preserves each retained case. Owner requests a corrected plan when an
+expectation conflicts, before sending the repair to the fixer.
 
 For a new `f`, a clean owner worktree that is behind GitHub fast-forwards to the
 fetched PR commit before planning. The progress log shows the update, and the new

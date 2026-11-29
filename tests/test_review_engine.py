@@ -551,7 +551,7 @@ class NonBlockingObservationTest(EngineFixture):
         self.verdict('changes_requested', findings=[finding('F1', blocking=True, source='new')])
         value = json.loads(self.result_file.read_text())
         value['repair_basis'] = [dict(blocker='F1', kind='requirement', reference='pr',
-            source='Support live replacement', scenario='Rename an active archive', impact='Reader fails')]
+            source='Support live replacement', scenario='Rename an active archive', impact='Reader fails', reproducer='Rename input during the read.')]
         self.result_file.write_text(json.dumps(value))
         with self.assertRaises(ApiError) as error:
             self.review()

@@ -1684,7 +1684,7 @@
        (should (string-search "Task work is complete; final verification is incomplete" text))
        (should (string-search "Automatic commits and replies wait" text)))
      (with-current-buffer "*PR Owner progress*"
-       (should (string-search (concat "Fix paused · 1/1 tasks complete · " reason "\n") (buffer-string)))))))
+       (should (string-search (concat "Fix paused · 1/1 tasks complete · 2/2 findings complete · " reason "\n") (buffer-string)))))))
 
 (ert-deftest owner/long-stop-and-automatic-commit-errors-remain-readable ()
   (owner-test-buffer
@@ -1831,3 +1831,20 @@
      (magit-auto-review-owner--accept view)
      (should (string-match-p "In progress (1)" (owner-test-visible-text)))
      (should-not (string-match-p "Stopped because:" (owner-test-visible-text))))))
+
+(ert-deftest owner/paused-summary-counts-finding-once-after-all-its-tasks-pass ()
+  (let ((batch '((status . "paused") (items . ("a" "b" "c"))
+                 (tasks . (((status . "complete") (items . ("a" "b")))
+                           ((status . "needs_attention") (items . ("b" "c"))))))))
+    (should (string-search "1/2 tasks complete · 1/3 findings complete"
+                           (magit-auto-review-owner--fix-conclusion batch)))))
+
+(ert-deftest owner/verification-handoff-shows-saved-probe-and-legacy-scenario ()
+  (with-temp-buffer
+    (magit-auto-review-owner--insert-report
+     '((blocking . ("Readiness mismatch"))
+       (repair_basis . (((blocker . "Readiness mismatch") (reproducer . "Hold lock and run the CLI"))))))
+    (should (string-search "Reproduce (Readiness mismatch): Hold lock and run the CLI" (buffer-string)))
+    (magit-auto-review-owner--insert-report
+     '((repair_basis . (((scenario . "Locked checkpoint") (impact . "Resume fails"))))))
+    (should (string-search "Scenario: Locked checkpoint\nImpact: Resume fails" (buffer-string)))))

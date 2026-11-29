@@ -32,6 +32,10 @@ class OwnerScopeTest(unittest.TestCase):
                      scenario='Read inconsistent saved evidence', impact='Invalid artifact receives approval')
         owner_scope.validate([basis], ['receipt'], scope, ['thread:1'])
         with self.assertRaises(ApiError):
+            owner_scope.validate([basis], ['receipt'], scope, ['thread:1'], require_reproducer=True)
+        owner_scope.validate([dict(basis, reproducer='Inspect the stored ID before reading the artifact.')],
+                             ['receipt'], scope, ['thread:1'], require_reproducer=True)
+        with self.assertRaises(ApiError):
             owner_scope.validate([basis], ['receipt'], scope, ['thread:2'])
         with self.assertRaises(ApiError):
             owner_scope.validate([dict(basis, kind='requirement', reference='plan')], ['receipt'], scope, [])

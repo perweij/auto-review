@@ -67,7 +67,7 @@ schema = json.load(open(root / 'prompts/synthesis.schema.json')) if (root / 'pro
 if 'repair_basis' in schema.get('required', []) and 'repair_basis' not in value:
     keys = [o['item'] for o in value.get('outcomes', [])]
     value['repair_basis'] = [dict(blocker=f['id'], kind='feedback', reference=keys[0], source='Selected feedback',
-                                  scenario=f['title'], impact=f['evidence']) for f in value.get('findings', [])
+                                  scenario=f['title'], impact=f['evidence'], reproducer=f['evidence']) for f in value.get('findings', [])
                              if isinstance(f, dict) and f.get('blocking') and keys]
 if 'escalations' in schema.get('required', []) and 'escalations' not in value:
     value['escalations'] = []
