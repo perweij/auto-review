@@ -21,7 +21,8 @@ mock_bridge() {
     # Parallel reviewer slots share one request/response channel; take turns.
     local response lock
     exec {lock}>> "$FIXTURE/mock-bridge.lock"
-    flock "$lock"
+    # The shell keeps the shared open file description locked through the reply.
+    python3 -c 'import fcntl; fcntl.flock(1, fcntl.LOCK_EX)' >&"$lock"
     printf '%s\n' "$1" > "$FIXTURE/mock-bridge-request"
     IFS= read -r response < "$FIXTURE/mock-bridge-response"
     exec {lock}>&-

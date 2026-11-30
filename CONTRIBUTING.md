@@ -14,8 +14,8 @@ Backend checks additionally require Git, Bash, Bats 1.5+, ShellCheck, jq, and `f
 The deterministic suite mocks GitHub and model CLIs; credentials are not required.
 
 Frontend checks require Emacs 29.1+, Magit 4.6+, Transient 0.13+, and Forge on the
-Emacs load path. The GitLab smoke test also uses Git, Bash, Python, jq, and
-`flock` (util-linux). `EMACS` selects the executable. The runner automatically discovers
+Emacs load path. The GitLab smoke test also uses Git, Bash, Python, and jq.
+`EMACS` selects the executable. The runner automatically discovers
 known dependency checkouts under `/opt/emacs-lisp`, including their `lisp/`
 subdirectories. Set `AUTO_REVIEW_EMACS_DEPENDENCY_ROOT` for a different checkout
 root. Existing environment/profile load paths also remain available. In the dev
