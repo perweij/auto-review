@@ -147,7 +147,8 @@ by the caller; local draft operations do not require them.")
                       (string-append #$output "/share/doc/emacs-magit-auto-review")))))
                (add-before 'install 'remove-test-lisp
                  (lambda _ (delete-file-recursively "tests"))))))
-    (native-inputs (map specification->package '("bash" "git" "jq" "python")))
+    ;; The smoke test's parallel mock reviewers synchronize with flock.
+    (native-inputs (map specification->package '("bash" "git" "jq" "python" "util-linux")))
     (propagated-inputs
      (list (specification->package "emacs-magit")
            (specification->package "emacs-forge")

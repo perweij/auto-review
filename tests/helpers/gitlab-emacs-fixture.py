@@ -70,6 +70,12 @@ def main():
             if any(c['tool'] == 'gh' for c in calls):
                 raise AssertionError('GitLab Emacs invoked gh')
             print('GitLab Emacs real-process workflow passed with local forge/model doubles.')
+        except subprocess.CalledProcessError:
+            # The temporary session is removed even when a Guix build is kept.
+            for log in sorted((root / 'state').rglob('logs/*.stderr.log')):
+                if log.stat().st_size:
+                    print(f'{log.name}: {log.read_text(errors="replace").rstrip()}', file=sys.stderr)
+            raise
         finally:
             bridge.terminate()
             bridge.wait(timeout=5)
