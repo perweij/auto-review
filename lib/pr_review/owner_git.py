@@ -214,7 +214,7 @@ def checkpoint(session, state, label):
     ignored = session.repo.git("ls-files", "--others", "--ignored", "--exclude-standard", "-z", cwd=state["worktree"]).stdout.split("\0")
     ignored = [p for p in ignored if p]
     return {"tree": tree, "ref": ref, "label": label, "at": now(),
-            "ignored": ignored[:20], "ignored_count": len(ignored)}
+            "ignored": ignored[:20], "ignored_count": len(ignored), "ignored_digest": digest(ignored)}
 
 
 def pin_commit(session, sha):

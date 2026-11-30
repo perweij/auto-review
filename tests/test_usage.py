@@ -57,9 +57,9 @@ class UsageTest(unittest.TestCase):
         self.probe = self.telemetry.start()
         self.addCleanup(self.telemetry.stop)
 
-    def call(self, events=None, provider='codex', role='fix', effort='high', resumed=False, code=0):
+    def call(self, events=None, provider='codex', role='fix', effort='high', resumed=False, code=0, persistent_fixer=False):
         descriptor = usage.choice(role, {'provider': provider, 'model': 'fable' if provider == 'claude' else 'sol', 'effort': effort})
-        descriptor['resumed'] = resumed
+        descriptor.update(resumed=resumed, persistent_fixer=persistent_fixer)
         program = 'import sys; print(' + repr('\n'.join(json.dumps(e) for e in (events if events is not None else codex()))) + '); sys.exit(' + str(code) + ')'
         return run([sys.executable, '-c', program], model_events=True, usage_call=descriptor)
 
@@ -152,6 +152,22 @@ class UsageTest(unittest.TestCase):
         role = self.report()['roles'][0]
         self.assertEqual(110, role['usage']['total_tokens'])
         self.assertEqual('partial', role['coverage'])
+
+    def test_persistent_codex_completion_is_cumulative_across_processes(self):
+        with usage.operation(self.root, legacy=False):
+            self.call(codex(100, 20, 8), persistent_fixer=True)
+        with usage.operation(self.root):
+            self.call(codex(225, 60, 20), resumed=True, persistent_fixer=True)
+        role = self.report()['roles'][0]
+        self.assertEqual(role['usage']['input_tokens'], 225)
+        self.assertEqual(role['usage']['cached_input_tokens'], 60)
+
+    def test_persistent_codex_missing_baseline_excludes_prior_history(self):
+        with usage.operation(self.root):
+            self.call(codex(), resumed=True, persistent_fixer=True)
+        role = self.report()['roles'][0]
+        self.assertIsNone(role['usage'])
+        self.assertEqual(role['coverage'], 'partial')
 
     def test_preexisting_resumed_claude_session_does_not_charge_restored_history(self):
         with usage.operation(self.root, legacy=True):

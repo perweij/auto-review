@@ -252,6 +252,12 @@ def implementation_ready(session, state, batch, task):
         task["status"] = "needs_attention"
         session.save(state)
         return False
+    last = batch['attempts'][-1] if batch['attempts'] else {}
+    if (last.get('fixer_task') == task['id'] and last.get('status') == 'complete'
+            and last.get('session_id') and last['after']['tree'] == batch['checkpoint']['tree']):
+        task['fixer_session'] = dict(id=last['session_id'], binding=last['session_binding'],
+                                     tree=last['after']['tree'], pre_format_tree=last['pre_format_tree'],
+                                     admin=last['git_admin_before'], cases=digest(owner_contracts.task_cases(task)))
     return True
 
 
@@ -261,6 +267,7 @@ def context(session, state, batch, keys, before):
     completed = copy.deepcopy([t for t in batch['tasks'] if t['status'] == 'complete'])
     # Older saved tasks can contain an unbounded inventory of ignored files.
     for task in completed:
+        task.pop('fixer_session', None)
         for field in ('before', 'after'):
             snapshot = task.get(field, {})
             if 'ignored' in snapshot:
@@ -347,6 +354,7 @@ def converging_repair(target, data, report, signature):
 
 
 def reset_recovery(target):
+    target.pop('fixer_session', None)
     target.pop('recovery_stop', None)
     target.pop('converging_repairs', None)
     target.pop('converging_signature', None)
@@ -469,6 +477,7 @@ def dispatch_repair(session, state, batch, target, data):
         data['prior_probes'] = target['prior_probes']
     if data.get('recovery_plan'):
         if target is not batch:
+            target.pop('fixer_session', None)
             required = owner_contracts.recovery_cases(target, data['recovery_plan'])
             target['verification_cases'] = required
             data['verification_cases'] = required
@@ -790,6 +799,7 @@ def finding_label(batch, keys):
 
 def hold_task(session, state, batch, task, remaining):
     """Keep the rejected candidate pinned; run independent work from accepted edits."""
+    task.pop('fixer_session', None)
     if task.get('held_checkpoint'):
         return
     batch.pop('recovery_planning', None)
@@ -1001,6 +1011,7 @@ def _execute(session, state, request):
                          "auto_commit": request.get("auto_commit", False),
                          "plans": [], "attempts": [], "repairs": 0, "status": "planning"}
                 if not is_harness:
+                    batch['reuse_fixer'] = state.get('reuse_fixer', True)
                     change = owner_change(state)
                     batch['repair_scope'] = dict(version=1, baseline=baseline, head=remote,
                         base=change['target']['head'], pr=state.get('metadata', {}).get('body', ''),

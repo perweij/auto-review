@@ -8,6 +8,8 @@
 (defvar-local magit-auto-review-owner-settings--draft nil)
 (defvar-local magit-auto-review-owner-settings--baseline nil)
 (defvar-local magit-auto-review-owner-settings--batch nil)
+(defvar-local magit-auto-review-owner-settings--reuse t)
+(defvar-local magit-auto-review-owner-settings--saved-reuse t)
 
 (defun magit-auto-review-owner-settings--final ()
   "Return explicit or derived final-review choices."
@@ -80,17 +82,23 @@
 (defun magit-auto-review-owner-settings-save ()
   "Validate and atomically save the draft; keep it on failure."
   (interactive)
-  (unless (equal magit-auto-review-owner-settings--draft magit-auto-review-owner-settings--baseline)
-    (dolist (role (magit-auto-review-owner-settings--roles))
-      (let* ((provider (alist-get 'provider role))
-             (model (magit-auto-review--setup-model-for provider (alist-get 'model role))))
-        (unless (and (eq (alist-get (intern provider) magit-auto-review--setup-status) 'ready)
-                     model (member (alist-get 'effort role) (alist-get 'efforts model)))
-          (user-error "Refresh choices and select a supported model and effort for every role"))))
-    (magit-auto-review-owner--mutate
-     "settings"
-     `(settings . ,(magit-auto-review-owner--settings-payload magit-auto-review-owner-settings--draft))
-     `(expected_settings . ,(magit-auto-review-owner--settings-payload magit-auto-review-owner-settings--baseline))))
+  (let ((choices-changed (not (equal magit-auto-review-owner-settings--draft
+                                      magit-auto-review-owner-settings--baseline))))
+    (when choices-changed
+      (dolist (role (magit-auto-review-owner-settings--roles))
+        (let* ((provider (alist-get 'provider role))
+               (model (magit-auto-review--setup-model-for provider (alist-get 'model role))))
+          (unless (and (eq (alist-get (intern provider) magit-auto-review--setup-status) 'ready)
+                       model (member (alist-get 'effort role) (alist-get 'efforts model)))
+            (user-error "Refresh choices and select a supported model and effort for every role")))))
+    (when (or choices-changed
+              (not (eq magit-auto-review-owner-settings--reuse magit-auto-review-owner-settings--saved-reuse)))
+      (magit-auto-review-owner--mutate
+       "settings"
+       `(reuse_fixer . ,(if magit-auto-review-owner-settings--reuse t :false))
+       `(expected_reuse_fixer . ,(if magit-auto-review-owner-settings--saved-reuse t :false))
+       `(settings . ,(magit-auto-review-owner--settings-payload magit-auto-review-owner-settings--draft))
+       `(expected_settings . ,(magit-auto-review-owner--settings-payload magit-auto-review-owner-settings--baseline)))))
   ;; Save stays transient on failure.  On success, perform the normal exit
   ;; transition now; the post-exit hook discards the draft after the menu closes.
   ;; Calling `transient-quit-one' here does nothing: its behavior is implemented
@@ -145,7 +153,10 @@
   (let ((selected-id (alist-get 'id (magit-auto-review-owner--batch-at-point))))
     (magit-auto-review-owner--accept
      (magit-auto-review--call (magit-auto-review-owner--request "owner-read")))
-    (setq magit-auto-review-owner-settings--baseline (copy-tree (alist-get 'settings magit-auto-review-owner--view) t)
+    (setq magit-auto-review-owner-settings--saved-reuse
+          (magit-auto-review--true-p (alist-get 'reuse_fixer magit-auto-review-owner--view t))
+          magit-auto-review-owner-settings--reuse magit-auto-review-owner-settings--saved-reuse
+          magit-auto-review-owner-settings--baseline (copy-tree (alist-get 'settings magit-auto-review-owner--view) t)
           magit-auto-review-owner-settings--draft (copy-tree magit-auto-review-owner-settings--baseline t)
           magit-auto-review-owner-settings--batch
           (let* ((selected (cl-find selected-id (alist-get 'batches magit-auto-review-owner--view)
@@ -170,6 +181,9 @@
   :refresh-suffixes t
   [:class transient-column :setup-children magit-auto-review-owner-settings--children]
   ["Changes are local until Save; started batches keep frozen settings"
+   ("u" (lambda () (format "Reuse fixer conversation: %s" (if magit-auto-review-owner-settings--reuse "on" "off")))
+    (lambda () (interactive) (setq magit-auto-review-owner-settings--reuse (not magit-auto-review-owner-settings--reuse)))
+    :transient t)
    ("x" "Add/remove reviewer 2" magit-auto-review-owner-settings-toggle :transient t)
    ("t" (lambda () (format "Synthesis tests: %s" (alist-get 'synthesis_tests (magit-auto-review-owner-settings--final))))
     (lambda () (interactive) (magit-auto-review--choice-open 'tests_policy)) :transient t)

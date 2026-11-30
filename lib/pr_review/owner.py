@@ -104,6 +104,12 @@ def mutate(session, state, request):
     if action == "settings":
         if "expected_settings" in request and validate_settings(request["expected_settings"]) != state["settings"]:
             raise ApiError("settings_changed", "Owner settings changed while editing; reopen configuration before saving.")
+        if "reuse_fixer" in request:
+            if type(request["reuse_fixer"]) is not bool:
+                raise ApiError("invalid_request", "reuse_fixer requires a boolean.")
+            if request.get("expected_reuse_fixer", state.get("reuse_fixer", True)) != state.get("reuse_fixer", True):
+                raise ApiError("settings_changed", "Fixer continuity changed while editing.")
+            state["reuse_fixer"] = request["reuse_fixer"]
         state["settings"] = validate_settings(request.get("settings"))
     elif action in ("acknowledge", "defer", "restore", "handled"):
         for item in session.items(state, request.get("items")):

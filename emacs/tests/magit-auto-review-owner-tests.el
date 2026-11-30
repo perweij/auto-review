@@ -1299,6 +1299,16 @@
      (should-not (assq 'final_review (alist-get 'settings fields)))
      (should (equal saved (alist-get 'expected_settings fields))))))
 
+(ert-deftest owner/settings-reuse-fixer-default-and-opt-out ()
+  (owner-test-settings
+   (should magit-auto-review-owner-settings--reuse)
+   (setq magit-auto-review-owner-settings--reuse nil)
+   (cl-letf (((symbol-function 'magit-auto-review-owner--mutate)
+              (lambda (_op &rest fields)
+                (should (eq (alist-get 'reuse_fixer fields) :false))
+                (should (eq (alist-get 'expected_reuse_fixer fields) t)))))
+     (magit-auto-review-owner-settings-save))))
+
 (ert-deftest owner/settings-final-choices-round-trip-and-slots-are-independent ()
   (owner-test-settings
    (magit-auto-review-owner-settings-toggle)

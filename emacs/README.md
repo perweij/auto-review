@@ -279,6 +279,13 @@ If settings changed elsewhere while the screen was open, saving refuses to
 overwrite them: reopen the screen and reapply the intended changes.
 
 
+In Owner settings, **Reuse fixer conversation** applies to new batches and defaults
+to on. Each task can continue its own Claude or Codex conversation after independent
+review. Provider transcripts, including tool output, follow the provider's local
+retention settings. Turn the option off before starting a batch for ephemeral
+fixer calls. The progress log identifies fresh and resumed turns. An explicit
+replan, alternative approach, or adopted checkpoint starts a fresh conversation.
+
 After a pause, inspect the saved patch with `d`, current partial changes with
 `C-u d`, and the full worktree/index with `m`. `A` accepts inspected edits for
 reverification without moving the original batch baseline. Unstage code before

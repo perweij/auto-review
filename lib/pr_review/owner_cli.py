@@ -114,13 +114,16 @@ def main(argv):
                 request["command"] = "owner-mutate"
                 if action == "settings":
                     if not args.get("settings_file"):
-                        print(json.dumps(view["settings"], indent=2))
+                        print(json.dumps({**view["settings"], "reuse_fixer": view.get("reuse_fixer", True)}, indent=2))
                         if "final_review" not in view["settings"]:
                             # A legacy value reviews with one slot derived from its task-check choice.
                             print("No final_review is saved. Effective final review (not saved): "
                                   + json.dumps(view["effective_settings"]["final_review"]), file=sys.stderr)
                         return 0
-                    request.update(operation="settings", settings=json.loads(Path(args["settings_file"]).read_text()))
+                    settings = json.loads(Path(args["settings_file"]).read_text())
+                    if isinstance(settings, dict) and 'reuse_fixer' in settings:
+                        request['reuse_fixer'] = settings.pop('reuse_fixer')
+                    request.update(operation="settings", settings=settings)
                 elif action == "reply":
                     request.update(operation="reply", item=(args.get("items") or [None])[0])
                 if args.get("body_file"):

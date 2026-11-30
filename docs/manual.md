@@ -1588,6 +1588,15 @@ Existing published and pending comments retain their exact bodies and receipts.
 
 ### Editing all Owner settings in Emacs
 
+**Reuse fixer conversation** defaults to enabled for new Owner batches. Switching
+it affects subsequent batches. A task repair starts a new provider process and
+can continue the task's saved Claude or Codex session after independent review.
+The checkpoint, current findings and verification cases are authoritative on
+every turn. A replacement plan or adoption starts a fresh conversation. Provider
+transcripts follow the local provider's retention settings. Existing batches
+created before this preference use fresh calls.
+
+
 Owner `R` opens a local draft for implementation, task checks, one or two final
 reviewers, and final synthesis. Select values from installed provider metadata;
 `S` saves the whole draft and `q` cancels. Opening or saving never runs inference.

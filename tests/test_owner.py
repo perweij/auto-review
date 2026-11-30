@@ -591,6 +591,20 @@ class OwnerTest(unittest.TestCase):
         self.assertFalse(items["review:9"]["actionable"])
         self.assertEqual(items["review:9"]["comments"][0]["display_body"], "")
 
+    def test_fixer_preference_is_frozen_only_on_new_batches(self):
+        settings = self.view['settings']
+        self.request('owner-mutate', operation='settings', settings=settings, reuse_fixer=False)
+        batch = self.fix()['batches'][-1]
+        self.assertFalse(batch['reuse_fixer'])
+        self.request('owner-mutate', operation='settings', settings=settings, reuse_fixer=True, expected_reuse_fixer=False)
+        session = OwnerSession({'session': self.path})
+        state = session.load()
+        self.assertTrue(state['reuse_fixer'])
+        self.assertFalse(state['batches'][-1]['reuse_fixer'])
+        self.assertEqual(state['settings'], batch['settings'])
+        with self.assertRaises(ApiError):
+            self.request('owner-mutate', operation='settings', settings=settings, reuse_fixer=False, expected_reuse_fixer=False)
+
     def test_settings_compare_and_save_rejects_stale_drafts(self):
         before = self.request("owner-read")["settings"]
         changed = copy.deepcopy(before)
@@ -1633,6 +1647,94 @@ class OwnerTest(unittest.TestCase):
         checkpoint = batch["checkpoint"]["tree"]
         self.assertEqual(checkpoint, batch["attempts"][-1]["after"]["tree"])
         self.assertEqual(self.git("show", checkpoint + ":" + path.name), "value = 1")
+
+    def exercise_fixer_continuity(self, provider_name, *, missing=False, partial_edit=False, mismatch=False):
+        from pr_review.processes import Result
+        session = OwnerSession({"session": self.path})
+        state = session.load()
+        state['settings']['fix']['provider'] = provider_name
+        session.save(state)
+        modes, checks = [], []
+        identity = '12345678-1234-4321-abcd-123456789abc'
+
+        def provider(argv, **kwargs):
+            nonlocal identity
+            resumed = kwargs['usage_call']['resumed']
+            modes.append(resumed)
+            directory = Path(kwargs['stdout_path']).parent
+            if resumed:
+                self.assertIn(identity, argv)
+                self.assertIn('resume' if provider_name == 'codex' else '--resume', argv)
+                self.assertTrue((directory / 'context/index.json').exists())
+                self.assertIn('specific failure', kwargs['input_bytes'].decode())
+                if missing:
+                    if partial_edit:
+                        Path(kwargs['cwd'], 'source.txt').write_text('partial edit')
+                    if provider_name == 'codex':
+                        msg = f'Error: thread/resume: thread/resume failed: no rollout found for thread id {identity} (code -32600)'
+                        event = ''
+                    else:
+                        msg = f'No conversation found with session ID: {identity}'
+                        event = json.dumps(dict(type='result', is_error=True, session_id=identity, num_turns=0))
+                    Path(kwargs['stderr_path']).write_text(msg)
+                    Path(kwargs['stdout_path']).write_text(event)
+                    return Result(1, '', msg, reason='model_result_error' if provider_name == 'claude' else '')
+            if provider_name == 'claude' and not resumed:
+                identity = argv[argv.index('--session-id') + 1]
+            event = (dict(type='thread.started', thread_id=identity) if provider_name == 'codex' else
+                     dict(type='system', subtype='init', session_id=identity))
+            if resumed and mismatch:
+                event['thread_id' if provider_name == 'codex' else 'session_id'] = '99999999-1234-4321-abcd-123456789abc'
+            kwargs['on_line']('stdout', json.dumps(event))
+            Path(kwargs['cwd'], 'source.txt').write_text(f'fix {len(modes)}')
+            result = dict(summary='Task fix', complete=True, checks=[], blocking=[],
+                          outcomes={i['key']: dict(status='fixed', evidence='fixed source') for i in self.feedback})
+            (directory / 'result.json').write_text(json.dumps(result))
+            return Result(0, '', '', [dict(type='turn.completed') if provider_name == 'codex'
+                                      else dict(type='result', subtype='success', structured_output=result)])
+        def model(session, state, batch, role, context):
+            if role == 'fix':
+                return REAL_INVOKE(session, state, batch, role, context)
+            result = self.model(session, state, batch, role, context)
+            if role == 'review' and not checks:
+                checks.append(True)
+                result['blocking'] = ['specific failure']
+            return result
+        with patch('pr_review.owner_providers.invoke', side_effect=model), patch(
+                'pr_review.owner_providers.run', side_effect=provider), patch(
+                'pr_review.fixer_sessions.supports_resume', return_value=True):
+            if partial_edit or mismatch:
+                with self.assertRaises(ApiError) as error:
+                    self.fix()
+                self.assertEqual(error.exception.code, 'invalid_state' if mismatch else 'model_failed')
+                self.assertEqual(modes, [False, True])
+                saved = session.load()['batches'][-1]
+                self.assertNotIn('fixer_session', saved['tasks'][0])
+                return
+            batch = self.fix()['batches'][-1]
+        self.assertEqual(batch['status'], 'ready')
+        self.assertEqual(modes, [False, True, False] if missing else [False, True])
+        attempts = [a for a in batch['attempts'] if a['role'] == 'fix']
+        self.assertEqual(len(attempts), 2)
+        self.assertEqual('failed_resume' in attempts[-1], missing)
+
+    def test_codex_task_fixer_resumes_after_independent_review(self):
+        self.exercise_fixer_continuity('codex')
+
+    def test_claude_task_fixer_resumes_after_independent_review(self):
+        self.exercise_fixer_continuity('claude')
+
+    def test_missing_claude_fixer_session_restarts_once(self):
+        self.exercise_fixer_continuity('claude', missing=True)
+
+    def test_missing_codex_fixer_session_restarts_once(self):
+        self.exercise_fixer_continuity('codex', missing=True)
+
+    def test_missing_fixer_session_after_an_edit_is_not_retried(self):
+        self.exercise_fixer_continuity('claude', missing=True, partial_edit=True)
+
+    def test_resumed_fixer_must_confirm_its_exact_identity(self):
+        self.exercise_fixer_continuity('codex', mismatch=True)
 
     def test_actual_provider_adapter_captures_edits_and_blocks_review_writes(self):
         settings = self.request("owner-read")["settings"]

@@ -12,7 +12,7 @@ from pathlib import Path
 
 from .forge_context import owner_change
 
-from . import usage
+from . import fixer_sessions, usage
 from .common import ApiError, digest, now
 from .events import emit
 from . import acceptance, specification as canonical, owner_git, owner_providers, owner_commit_plan, owner_auto_commit, test_evidence, review_history, issue_verification
@@ -104,18 +104,8 @@ def validate(value):
 
 def arguments(choice, directory, schema, conversation, *, role='fix'):
     args = owner_providers.argv(choice, Runtime.environment(), role, directory, schema)
-    if choice['provider'] == 'codex':
-        args.remove('--ephemeral')
-        if conversation.get('session_id'):
-            args.insert(2, 'resume')
-            args.insert(-1, conversation['session_id'])
-    else:
-        args.remove('--no-session-persistence')
-        if conversation.get('started'):
-            args += ['--resume', conversation['session_id']]
-        else:
-            args += ['--session-id', conversation['session_id']]
-    return args
+    resume = bool(conversation.get('session_id') if choice['provider'] == 'codex' else conversation.get('started'))
+    return fixer_sessions.persistent_args(args, choice['provider'], conversation.get('session_id'), resume=resume)
 
 
 def handoff(session, state, batch=None):
@@ -207,8 +197,7 @@ def _invoke(session, state, batch, specification, feedback):
             return
         if not isinstance(event, dict):
             return
-        identity = (event.get('thread_id') if event.get('type') == 'thread.started' else
-                    event.get('session_id') if event.get('type') == 'system' and event.get('subtype') == 'init' else None)
+        identity = fixer_sessions.init_identity(event)
         if identity:
             # Persist the exact session immediately, including when interrupted.
             if conversation.get('session_id') and conversation['session_id'] != identity:

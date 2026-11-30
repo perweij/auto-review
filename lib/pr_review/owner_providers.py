@@ -5,8 +5,8 @@ from pathlib import Path
 import tempfile
 import uuid
 
-from . import owner_scope, usage
-from .common import ApiError, ROOT, command, now, read_json
+from . import fixer_sessions, owner_scope, usage
+from .common import ApiError, ROOT, command, digest, now, read_json
 from .events import emit
 from .models import discover
 from .processes import run
@@ -170,11 +170,12 @@ def argv(choice, runtime, role, directory, schema, cwd=None):
 INLINE_CONTEXT_CHARS = 128_000
 
 
-def context_prompt(instructions, context, directory):
+def context_prompt(instructions, context, directory, *, materialize=False):
     """Keep large requests off the wire without discarding any task evidence."""
-    inline = instructions + json.dumps(context, ensure_ascii=True)
-    if len(inline) <= INLINE_CONTEXT_CHARS:
-        return inline, None
+    if not materialize:
+        inline = instructions + json.dumps(context, ensure_ascii=True)
+        if len(inline) <= INLINE_CONTEXT_CHARS:
+            return inline, None
     root = directory / "context"
     root.mkdir(mode=0o700)
     fields = []
@@ -258,6 +259,17 @@ def finding_progress(batch, keys):
 
 
 def invoke(session, state, batch, role, context):
+    try:
+        return _invoke(session, state, batch, role, context)
+    except ApiError as exc:
+        if exc.code != 'missing_fixer_session':
+            raise
+    failed = batch['attempts'][-1]
+    emit('progress', message='Saved fixer conversation unavailable. Starting fresh from the same checkpoint.')
+    return _invoke(session, state, batch, role, context, failed_resume=failed)
+
+
+def _invoke(session, state, batch, role, context, failed_resume=None):
     before = owner_git.checkpoint(session, state, role + " before")
     if before["tree"] != batch["checkpoint"]["tree"]:
         raise ApiError("worktree_changed", "Source changed between provider steps; inspect and adopt it before continuing.")
@@ -361,16 +373,87 @@ def invoke(session, state, batch, role, context):
                          "evidence and inspect them before running focused checks.\n")
     if scoped:
         instructions += owner_scope.POLICY + "\n"
-    prompt, context_directory = context_prompt(instructions, context, directory)
+    task = None
+    saved = {}
+    if role == 'fix' and batch.get('reuse_fixer') and context.get('task'):
+        task_id = context['task']['id']
+        task = next(t for t in batch['tasks'] if t['id'] == task_id)
+        saved = task.pop('fixer_session', {})
+        provider = choice['provider']
+        if not fixer_sessions.supports_resume(provider, fixer_sessions.executable(provider)):
+            if not batch.get('fixer_resume_warning'):
+                batch['fixer_resume_warning'] = True
+                emit('progress', message='Provider lacks fixer resume support. Using ephemeral fixer calls.')
+            task = None
+            saved = {}
+    binding = fixer_sessions.binding(state, batch, task, choice) if task is not None else None
+    resumed = bool(saved and saved['tree'] == before['tree'] and saved['admin'] == identity
+                   and saved['binding'] == binding and saved['cases'] == digest(context.get('verification_cases', [])))
+    if resumed and saved['pre_format_tree'] != before['tree']:
+        context = dict(context, formatter_diff=owner_git.diff(session, saved['pre_format_tree'], before['tree']))
+    prompt, context_directory = context_prompt(instructions, context, directory, materialize=resumed)
+    if resumed:
+        handoff = {k: context[k] for k in ('task', 'review_findings', 'verification_cases', 'repair_focus', 'convergence')
+                   if k in context}
+        handoff.update(checkpoint=before['tree'], scratch=str(scratch), context_index=str(context_directory / 'index.json'))
+        if context.get('formatter_diff'):
+            handoff['formatter_note'] = 'Read formatter_diff in the context index for changes applied after your last turn.'
+        guidance = ('Continue from the current checkpoint. Earlier scratch paths and file contents may be stale. '
+                    'Consult the current task context for dependencies and requirements.\n')
+        compact = json.dumps(handoff, ensure_ascii=True)
+        prompt = instructions + guidance + compact if len(compact) < INLINE_CONTEXT_CHARS else guidance + prompt
     atomic_bytes(directory / "prompt.txt", prompt.encode())
     args = argv(choice, Runtime.environment(), role, directory, schema)
+    expected_id = saved.get('id') if resumed else None
+    if task is not None and not resumed and choice['provider'] == 'claude':
+        expected_id = str(uuid.uuid4())
+    if task is not None:
+        args = fixer_sessions.persistent_args(args, choice['provider'], expected_id, resume=resumed)
     if context_directory is not None and choice["provider"] == "claude":
         args += ["--add-dir", str(context_directory)]
     env, removed = environment(choice["provider"])
     env.update(TMPDIR=str(scratch), PYTHONDONTWRITEBYTECODE="1", GIT_OPTIONAL_LOCKS="0")
     record = {"role": role, "choice": choice, "argv": args, "path": str(directory), "status": "running",
               "started_at": now(), "before": before, "git_admin_before": identity, "removed_environment": removed}
-    batch.setdefault("attempts", []).append(record)
+    if task is not None:
+        reason = 'previous verified checkpoint' if resumed else 'first eligible turn'
+        if failed_resume:
+            reason = 'saved conversation unavailable'
+        elif context.get('recovery_plan'):
+            reason = 'alternative recovery plan'
+        elif saved and not resumed:
+            reason = 'checkpoint or task configuration changed'
+        mode = 'resumed' if resumed else 'fresh'
+        record.update(fixer_task=task_id, session_binding=binding, session_resumed=resumed,
+                      session_mode=mode, session_reason=reason)
+        emit('progress', message=f'Task {task_id}: {mode} fixer conversation ({reason}).')
+    elif role == 'fix' and context.get('task'):
+        record.update(session_mode='ephemeral', session_reason='resume unsupported' if batch.get('reuse_fixer')
+                      else 'batch uses fresh calls')
+    if failed_resume is not None:
+        record['failed_resume'] = failed_resume
+        batch['attempts'][-1] = record
+    else:
+        batch.setdefault("attempts", []).append(record)
+
+    def observe(stream, line):
+        if stream != 'stdout':
+            return
+        try:
+            event = json.loads(line)
+        except ValueError:
+            return
+        observed = fixer_sessions.init_identity(event) if isinstance(event, dict) else None
+        if observed:
+            try:
+                uuid.UUID(observed)
+            except (TypeError, AttributeError, ValueError) as exc:
+                raise ApiError('invalid_state', 'Provider emitted an invalid fixer conversation ID.') from exc
+            if (expected_id and observed != expected_id) or record.get('session_id', observed) != observed:
+                raise ApiError('invalid_state', 'Provider opened a different fixer conversation.')
+            record['session_id'] = observed
+            session.save(state)
+
     session.save(state)
     emit("progress", message=f"Owner {role}: {choice['provider']} / {choice['model']} ({choice['effort']})")
     try:
@@ -404,7 +487,9 @@ def invoke(session, state, batch, role, context):
             result = run(args, cwd=cwd, env=env, input_bytes=prompt.encode(),
                          timeout=Runtime.environment().model_timeout, stdout_path=directory / "events.jsonl",
                          stderr_path=directory / "stderr.log", model_events=True, stage="owner-" + role,
-                         progress_label=finding_progress(batch, keys), usage_call=usage.choice('owner/' + role, choice))
+                         progress_label=finding_progress(batch, keys), on_line=observe if task is not None else None,
+                         usage_call={**usage.choice('owner/' + role, choice), 'resumed': resumed,
+                                     'persistent_fixer': task is not None})
             if role == 'review' and batch.get('environment_profile'):
                 store.verify_checkout('check', 'after')
         after = owner_git.checkpoint(session, state, role + " after")
@@ -413,7 +498,12 @@ def invoke(session, state, batch, role, context):
         if owner_git.admin(session, state, batch.get("git_admin")) != identity or (role != "fix" and before["tree"] != after["tree"]):
             raise ApiError("integrity_failed", "Provider changed protected owner state; inspect the retained worktree.")
         from .structured import response
+        if resumed and fixer_sessions.missing_session(choice['provider'], expected_id, result, directory):
+            if before['tree'] == after['tree'] and before['ignored_digest'] == after['ignored_digest']:
+                raise ApiError('missing_fixer_session', 'Provider could not find the saved fixer session before starting work.')
         value = response(choice, result, directory)
+        if task is not None and not record.get('session_id'):
+            raise ApiError('invalid_state', 'Provider completed without confirming its fixer session ID.')
         if role != "plan":
             value = normalize_outcomes(value, keys)
         if scoped:
@@ -426,6 +516,7 @@ def invoke(session, state, batch, role, context):
             events = [e for e in result.events if e.get("type") == "result"]
             record["permission_denials"] = events[-1].get("permission_denials", [])
         if role == "fix":
+            record["pre_format_tree"] = after["tree"]
             record["after"] = owner_format.gate(session, state, batch, before["tree"], after)
         write_json(directory / "result.json", value)
         record.update(status="complete", result=value)

@@ -38,7 +38,7 @@ def tokens(value, *, provider='codex', model=False):
     if not _count(incoming) or not _count(outgoing):
         return None
     cache = get('cache_read_input_tokens', 'cacheReadInputTokens') if provider == 'claude' else value.get('cached_input_tokens', 0)
-    creation = get('cache_creation_input_tokens', 'cacheCreationInputTokens') if provider == 'claude' else 0
+    creation = get('cache_creation_input_tokens', 'cacheCreationInputTokens') if provider == 'claude' else value.get('cache_write_input_tokens', 0)
     cache, creation = 0 if cache is None else cache, 0 if creation is None else creation
     if not _count(cache) or not _count(creation):
         return None
@@ -185,6 +185,7 @@ class Call:
             self.record['session_id'] = event['session_id']
         if isinstance(event.get('claude_code_version'), str):
             self.record['provider_version'] = event['claude_code_version']
+        session = None
         changed = False
         if provider == 'codex':
             if kind in ('item.started', 'item.completed'):
@@ -201,11 +202,21 @@ class Call:
                     value = None
                 else:
                     self.suspicious_turns.discard(key)
+                unknown_delta = False
+                if self.record.get('persistent_fixer') and value and self.record['session_id']:
+                    session_key = 'codex:' + self.record['session_id']
+                    session = (session_key, value)
+                    if self.record.get('resumed'):
+                        prior = self.baselines.get(session_key)
+                        value = _delta(value, prior) if prior else None
+                        unknown_delta = value is None
                 self.turns[key] = value
                 known = [v for v in self.turns.values() if v is not None]
                 self.record['usage'] = _sum(known) if known else None
                 self.record['coverage'] = ('reported' if len(known) == len(self.turns) else
                                            'partial' if known else 'unavailable')
+                if unknown_delta:
+                    self.record['coverage'] = 'partial'
                 self.record['token_warnings'] = ([
                     'Codex reported zero tokens despite model activity; affected turn usage is unavailable.'
                 ] if self.suspicious_turns else [])
@@ -253,7 +264,8 @@ class Call:
                         self.record['coverage'] = 'partial'  # Main loop only; delegated usage is absent.
                         changed = True
         if changed or kind in ('thread.started', 'system'):
-            session = ('claude:' + str(self.record['session_id']), self.models) if self.models and self.record['session_id'] else None
+            if self.models and self.record['session_id']:
+                session = ('claude:' + str(self.record['session_id']), self.models)
             self.ledger.save(self.record, session)
 
     def finish(self, result=None):
