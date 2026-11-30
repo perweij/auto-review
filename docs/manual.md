@@ -572,10 +572,19 @@ for verification to be retried. Resuming an unchanged rejection passes the saved
 findings to the fixer if a repair remains. With **Auto commit**, Owner retries an incomplete check on the saved candidate and
 requests an alternative plan when direct repairs run out. It records the approaches
 tried. A task or the combined patch gets up to three alternative plans. After that,
-Owner converges on the established verification cases. If every required case passes
-and no blocker is a regression, the review passes and its remaining findings are kept
-as observations in the local report. Otherwise up to three further repairs target the
-failing cases. At a stopping point, a new reproducer, new check evidence, or a
+Owner focuses further repairs on failed cases, defects supported by original
+requirements, and regressions of supported behavior. Other findings stay visible
+as observations. A repeated repair, or a fixer call lasting five minutes or more,
+prompts the next independent check to identify the supported scenario, cite its
+source and give the smallest decisive check. This uses the scheduled review.
+
+When a generated expectation contradicts the selected feedback, PR description
+or approved plan, independent review can correct it using verbatim citations.
+Owner records the old and new expectations, rationale and evidence, then verifies
+the same candidate again. Every required case still needs evidence. Conflicting
+original requirements or a second proposed revision to the same case need a decision.
+
+Up to three further repairs can target the remaining defects. At a stopping point, a new reproducer, new check evidence, or a
 verified gain on retained cases can trigger a progress assessment. The planner
 compares the evidence with earlier attempts. If it identifies a concrete advance
 and a focused way to verify the remaining repair, Owner continues automatically

@@ -955,6 +955,27 @@ class FinalRoundHistoryTest(EngineFixture):
         batch['checkpoint'] = owner_git.checkpoint(self.session, state, 'repair')
         self.session.save(state)
 
+    def test_reconciled_case_invalidates_review_cache_on_the_same_candidate(self):
+        original = dict(id='task/default', scenario='Run without a flag', intent='preserve',
+                        expected='Fail', basis='Generated case')
+        self.data.update(verification_cases=[original], completed_tasks=[dict(id='task', items=[KEYS[0]])])
+        self.verdict('incomplete', cases=[dict(id=original['id'], status='failed', evidence='It starts')])
+        correction = dict(id=original['id'], expected='Start', rationale='Required default',
+                          citations=[dict(reference=KEYS[0], quote='Please fix this')])
+        _, first = self.owner_review(case_corrections=[correction])
+        self.assertEqual([correction], first['case_corrections'])
+        tree = self.batch['checkpoint']['tree']
+        from pr_review import owner_fixes
+        self.assertTrue(owner_fixes.reconcile_cases(self.batch, self.batch, first, self.data))
+        self.data['case_reconciliations'] = self.batch['case_reconciliations']
+        self.data['verification_cases'] = [self.batch['case_reconciliations'][0]['after']]
+        self.verdict()
+        _, second = self.owner_review()
+        self.assertEqual(tree, self.batch['checkpoint']['tree'])
+        self.assertEqual(second['assessment'], 'passed')
+        self.assertEqual([r['status'] for r in second['case_results']], ['tested'])
+        self.assertEqual(self.counts(), {'reviewer-1': 1, 'reviewer-2': 1, 'synthesis': 2})
+
     def test_rounds_record_classification_and_reach_the_next_synthesis(self):
         self.verdict('changes_requested', findings=[finding('F1', blocking=True), finding('F2', severity='Low')])
         self.owner_review()

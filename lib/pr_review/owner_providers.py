@@ -305,10 +305,12 @@ def _invoke(session, state, batch, role, context, failed_resume=None):
         "the original review as historical context. Recheck the concern against current code, especially when "
         "the original reviewed commit differs. A local finding has no remote reply destination. "
         "For issue_plan items, implement only the approved issue plan and acceptance criteria in source. "
-        "If requirements are ambiguous or expand scope, return clarify with questions; do not guess. "
+        "Use selected feedback and existing supported behavior to resolve technical choices. Prefer a reversible "
+        "approach that preserves user data and verify it. "
         "An issue_plan has no remote reply destination. "
         "When approved_issue_plan is supplied, it bounds every task, including later PR feedback. "
-        "Return clarify rather than expand its scope or acceptance criteria. "
+        "Keep optional extensions out of the repair. Ask for clarification when conflicting requirements "
+        "leave a material product decision to the owner. "
         "Do not claim verification you did not perform. In structured output, item identifiers must equal the "
         "supplied feedback key strings verbatim. For fix and review, outcomes is an object keyed by each selected feedback key; provide its own status and evidence under each key.\n" + policy + "\n"
         + "Owner checkout (the source of truth, including uncommitted and untracked fixes): "
@@ -512,6 +514,9 @@ def _invoke(session, state, batch, role, context, failed_resume=None):
                 raise ApiError('invalid_result', 'Expected a list of nonblocking observations.', repair_scope=True)
             blockers = value.get('blocking') if value.get('assessment') == 'changes_requested' else []
             owner_scope.validate(value.get('repair_basis'), blockers, context['repair_scope'], keys, require_reproducer=True)
+            owner_scope.check_repeat_scope(value.get('repair_basis'), context)
+            from . import owner_contracts
+            owner_contracts.corrections(value, context)
         if choice["provider"] == "claude":
             events = [e for e in result.events if e.get("type") == "result"]
             record["permission_denials"] = events[-1].get("permission_denials", [])

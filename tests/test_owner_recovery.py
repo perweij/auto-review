@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import patch
 
 import test_owner as fixtures
-from pr_review import owner_git, owner_fixes
+from pr_review import owner_git, owner_fixes, owner_contracts
 from pr_review.api import dispatch
 from pr_review.common import ApiError
 from pr_review.owner_state import OwnerSession
@@ -28,6 +28,90 @@ class RecoveryTest(unittest.TestCase):
                               for i, item in enumerate(args[4]['feedback'])]}
         return self.t.model(*args)
 
+    def test_combined_disputed_case_rechecks_same_tree_without_another_repair(self):
+        # PR 430: an initializer failure cannot create a new deferral, while
+        # eligibility from an earlier acknowledged failure survives preflight.
+        ack = 'Require a worker acknowledgement that replay started for the named ID before allowing deferral.'
+        retain = 'Preserve the failed attempt and its reason across control stops and preflight checks until a retry supersedes it or a deferral commits.'
+        self.t.feedback[0]['comments'][0]['body'] = ack
+        self.t.feedback[1]['comments'][0]['body'] = retain
+        self.t.request('owner-refresh')
+        case = dict(id='unacknowledged', scenario='An initializer fails during retry of an acknowledged failure',
+                    intent='change', expected='Clear the earlier deferral', basis='Generated from the worker requirement')
+        corrected = 'Report the initializer failure at batch level and preserve only the earlier acknowledged deferral.'
+        final_trees = []
+
+        def model(session, state, batch, role, data):
+            if role == 'plan':
+                self.assertNotIn('automatic_recovery', data)
+                plan = self.split(session, state, batch, role, data)
+                plan['tasks'][0]['verification_cases'] = [case]
+                plan['tasks'][1]['verification_cases'] = [dict(case, id='preflight', expected=retain)]
+                return plan
+            report = self.t.model(session, state, batch, role, data)
+            report['case_results'] = [dict(id=c['id'], status='tested', evidence='Checked the stored record')
+                                      for c in data['verification_cases']]
+            if 'task' in data:
+                return report
+            if role == 'fix':
+                report.update(complete=False, summary='One generated expectation contradicts the feedback.')
+                report['case_results'][0].update(status='failed', evidence='Earlier deferral was retained.')
+                return report
+            final_trees.append(batch['checkpoint']['tree'])
+            if len(final_trees) == 1:
+                report['blocking'] = ['Handle a separate worker failure']
+            elif len(final_trees) == 2:
+                report.update(complete=False, case_corrections=[dict(id=report['case_results'][0]['id'],
+                    expected=corrected, rationale='Starting the worker never superseded the earlier failed attempt.',
+                    citations=[dict(reference='thread:T1', quote=ack), dict(reference='thread:T2', quote=retain)])])
+                report['case_results'][0].update(status='failed', evidence='Earlier deferral was retained.')
+            else:
+                self.assertEqual(len(final_trees), 3)
+                self.assertEqual(data['verification_cases'][0]['expected'], corrected)
+                self.assertEqual(data['verification_cases'][1]['expected'], retain)
+                self.assertEqual(data['case_reconciliations'][0]['before']['expected'], case['expected'])
+            return report
+        with patch('pr_review.owner_providers.invoke', side_effect=model):
+            view = self.t.fix(auto_commit=True)
+        batch = OwnerSession({'session': self.t.path}).load()['batches'][-1]
+        self.assertEqual('ready', view['batches'][-1]['status'])
+        self.assertEqual(len(final_trees), 3)
+        self.assertEqual(final_trees[-1], final_trees[-2])
+        self.assertEqual(1, batch['repairs'])
+        self.assertEqual(batch['tasks'][0]['verification_cases'], [case])
+        self.assertTrue(owner_contracts.current(batch))
+        batch.pop('case_reconciliations')
+        self.assertFalse(owner_contracts.current(batch))
+
+    def test_task_implementation_dispute_gets_an_independent_check_before_replanning(self):
+        case = dict(id='default', scenario='Start without arguments', intent='preserve',
+                    expected='Require an argument', basis='Generated interpretation')
+        checks = []
+        def model(session, state, batch, role, data):
+            report = self.t.model(session, state, batch, role, data)
+            if role == 'plan':
+                self.assertNotIn('automatic_recovery', data)
+                report['tasks'][0]['verification_cases'] = [case]
+                return report
+            report['case_results'] = [dict(id=c['id'], status='tested', evidence='Checked startup')
+                                      for c in data['verification_cases']]
+            if role == 'fix' or (role == 'review' and 'task' in data and not checks):
+                report['case_results'][0].update(status='failed', evidence='Startup succeeds without arguments')
+                report['complete'] = False
+                if role == 'review':
+                    report['case_corrections'] = [dict(id='default', expected='Start without arguments',
+                        rationale='The PR requires the existing default.', citations=[dict(reference='pr',
+                        quote='Keep startup without arguments.')])]
+            if role == 'review' and 'task' in data:
+                checks.append((batch['checkpoint']['tree'], data['verification_cases'][0]['expected']))
+            return report
+        self.t.metadata['body'] = 'Keep startup without arguments.'
+        with patch('pr_review.owner_providers.invoke', side_effect=model):
+            batch = self.t.fix(auto_commit=True)['batches'][-1]
+        self.assertEqual(batch['status'], 'ready')
+        self.assertEqual(checks, [(batch['final_tree'], case['expected']), (batch['final_tree'], 'Start without arguments')])
+        self.assertEqual(len([role for role, _ in self.t.calls if role == 'fix']), 1)
+
     def test_exhausted_saved_group_finishes_in_one_automatic_resume(self):
         self.resume_exhausted_group(legacy=False)
 
@@ -48,7 +132,7 @@ class RecoveryTest(unittest.TestCase):
                 result['blocking'] = ['foreign inventory', 'retry invalid page']
                 if not legacy:
                     result['repair_basis'] = [dict(blocker=b, kind='feedback', reference=data['feedback'][0]['key'],
-                        source='Selected inventory concern', scenario='Retry a saved page', impact=b)
+                        source='Please fix this', scenario='Retry a saved page', impact=b, reproducer='Trace the saved page')
                         for b in result['blocking']]
             return result
         with patch('pr_review.owner_providers.invoke', side_effect=model):

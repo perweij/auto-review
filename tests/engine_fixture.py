@@ -66,9 +66,13 @@ root = pathlib.Path(sys.argv[2])
 schema = json.load(open(root / 'prompts/synthesis.schema.json')) if (root / 'prompts/synthesis.schema.json').exists() else {}
 if 'repair_basis' in schema.get('required', []) and 'repair_basis' not in value:
     keys = [o['item'] for o in value.get('outcomes', [])]
-    value['repair_basis'] = [dict(blocker=f['id'], kind='feedback', reference=keys[0], source='Selected feedback',
+    feedback = json.load(open(root / 'context/selected_feedback.json'))
+    quote = next((c['body'] for item in feedback if keys and item['key'] == keys[0] for c in item.get('comments', [])), '')
+    value['repair_basis'] = [dict(blocker=f['id'], kind='feedback', reference=keys[0], source=quote,
                                   scenario=f['title'], impact=f['evidence'], reproducer=f['evidence']) for f in value.get('findings', [])
                              if isinstance(f, dict) and f.get('blocking') and keys]
+if 'case_corrections' in schema.get('required', []):
+    value.setdefault('case_corrections', [])
 if 'escalations' in schema.get('required', []) and 'escalations' not in value:
     value['escalations'] = []
 if 'finding_lineage' in schema.get('required', []) and 'finding_lineage' not in value:

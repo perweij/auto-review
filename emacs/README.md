@@ -299,7 +299,10 @@ failed task and continues independent work, the progress log names both tasks.
 Expand **Verification and task details** in the batch to see the held candidate
 and the reviewer's reproduction steps. A recovery plan must explain how its
 repair preserves each retained case. Owner requests a corrected plan when an
-expectation conflicts, before sending the repair to the fixer.
+expectation conflicts, before sending the repair to the fixer. Independent review
+can correct a generated expectation by quoting the original requirement and
+rechecking the same candidate. When all tasks are complete and combined
+recovery paused, `r` retries final verification.
 
 For a new `f`, a clean owner worktree that is behind GitHub fast-forwards to the
 fetched PR commit before planning. The progress log shows the update, and the new

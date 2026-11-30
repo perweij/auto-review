@@ -39,3 +39,25 @@ class OwnerScopeTest(unittest.TestCase):
             owner_scope.validate([basis], ['receipt'], scope, ['thread:2'])
         with self.assertRaises(ApiError):
             owner_scope.validate([dict(basis, kind='requirement', reference='plan')], ['receipt'], scope, [])
+
+    def test_scope_check_uses_scheduled_review_after_slow_fix_or_repeat(self):
+        from pr_review import owner_fixes
+        batch = dict(auto_commit=True, checkpoint={'tree': 'candidate'}, attempts=[dict(role='fix', status='complete',
+            after={'tree': 'candidate'}, started_at='2026-11-29T10:00:00+00:00', finished_at='2026-11-29T10:05:00+00:00')])
+        data = dict(feedback=[dict(key='thread:1', comments=[dict(body='Only one process runs.')])])
+        owner_fixes.review_scope(batch, {}, data)
+        self.assertIn('scope_check', data)
+        row = dict(kind='feedback', reference='thread:1', source='Two concurrent writers')
+        with self.assertRaisesRegex(ApiError, 'verbatim'):
+            owner_scope.check_repeat_scope([row], data)
+        row['source'] = 'Only one process runs.'
+        owner_scope.check_repeat_scope([row], data)
+        batch['checkpoint']['tree'] = 'other'
+        data.pop('scope_check')
+        owner_fixes.review_scope(batch, {}, data)
+        self.assertNotIn('scope_check', data)
+        owner_fixes.review_scope(batch, {'repairs': 1}, data)
+        self.assertIn('scope_check', data)
+        review = dict(complete=True, blocking=['Supported use still fails'], outcomes=[], repair_basis=[row])
+        exhausted = dict(recovery_attempts=[{}] * owner_fixes.MAX_RECOVERY_PLANS)
+        self.assertIs(owner_fixes.converge(exhausted, review, data), review)

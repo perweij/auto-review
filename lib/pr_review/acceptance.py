@@ -546,8 +546,7 @@ class OwnerAdapter(AcceptanceAdapter):
         return copy.deepcopy(self.data.get('verification_cases', []))
 
     def reviewer_context(self):
-        return {**({'formatting_requirement': self.data['formatting_requirement']}
-                   if 'formatting_requirement' in self.data else {}),
+        return {**{k: self.data[k] for k in ('scope_check', 'formatting_requirement') if k in self.data},
                 'selected_feedback': self.data['feedback'],
                 'approved_issue_plan': self.data.get('approved_issue_plan'),
                 'scope': self.data.get('scope', ''), 'repair_scope': owner_scope.contract(self.batch)}
@@ -560,7 +559,8 @@ class OwnerAdapter(AcceptanceAdapter):
         implementer = [{'task': t['id'], 'rationale': t.get('rationale'), 'expected': t.get('expected'),
                         'implementation': {k: t.get('implementation', {}).get(k) for k in ('summary', 'checks', 'outcomes')}}
                        for t in self.data.get('completed_tasks', [])]
-        return {'verification_cases': self.cases(), 'implementer_reports': implementer, 'earlier_findings': earlier,
+        return {**{k: self.data[k] for k in ('disputed_implementation', 'case_reconciliations') if k in self.data},
+                'verification_cases': self.cases(), 'implementer_reports': implementer, 'earlier_findings': earlier,
                 'earlier_rounds': earlier_rounds(self.batch)}
 
     def volatile_context(self):
@@ -581,6 +581,7 @@ class OwnerAdapter(AcceptanceAdapter):
         if not isinstance(value, dict):
             raise ApiError('invalid_result', 'Expected an Owner review object.')
         original = dict(value)
+        original.pop('case_corrections', None)
         rows = original.pop('repair_basis', None)
         escalations = original.pop('escalations', None)
         result = super().validate(run, original, new=new)
@@ -589,6 +590,8 @@ class OwnerAdapter(AcceptanceAdapter):
             raise ApiError('invalid_result', 'A repair requires confirmed or source-traced behavior.')
         owner_scope.validate(rows, [f['id'] for f in blockers],
                              owner_scope.contract(self.batch), self.keys(), require_reproducer=new)
+        owner_scope.check_repeat_scope(rows, self.data)
+        owner_contracts.corrections(value, self.data)
         validate_escalations(escalations, blockers, earlier_rounds(self.batch))
         return result
 
@@ -706,6 +709,7 @@ def review_owner(session, state, batch, keys, data):
     session.save(state)
     projected = project_owner(result.value, list(keys))
     projected['repair_basis'] = result.value['repair_basis']
+    projected['case_corrections'] = result.value.get('case_corrections', [])
     projected['observations'] = [finding_text(f) for f in result.value['findings'] if not f['blocking']]
     return result, projected
 

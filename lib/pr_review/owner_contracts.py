@@ -6,6 +6,7 @@ The backend enforces coverage, consistency and identity; review stays independen
 import copy
 import re
 from .common import ApiError, digest
+from . import owner_scope
 
 MAX_CASES = 8
 
@@ -71,6 +72,51 @@ def recovery_cases(task, plan):
 def combined(tasks):
     return [{**case, 'id': task['id'] + '/' + case['id']} for task in tasks
             if task['status'] == 'complete' for case in task_cases(task)]
+
+
+def final_cases(batch):
+    required = combined(batch.get('tasks', []))
+    revised = {row['id']: row for row in batch.get('case_reconciliations', [])}
+    return [revised[c['id']]['after'] if c['id'] in revised and revised[c['id']]['before'] == c else c
+            for c in required]
+
+
+def corrections(report, data):
+    proposed = report.get('case_corrections', [])
+    if not isinstance(proposed, list):
+        raise ApiError('invalid_result', 'Case corrections must be a list.', repair_scope=True)
+    if not proposed:
+        return []
+    results = report.get('case_results')
+    if not isinstance(results, list) or any(not isinstance(r, dict) or not isinstance(r.get('id'), str)
+                                            for r in results):
+        raise ApiError('invalid_result', 'Case corrections require identified failed evidence.', repair_scope=True)
+    failed = {r['id'] for r in results if r.get('status') == 'failed'}
+    required = {c['id']: c for c in data['verification_cases']}
+    refs = owner_scope.sources(data)
+    changes = []
+    for row in proposed:
+        if not isinstance(row, dict) or not all(isinstance(row.get(k), str) and row[k].strip()
+                                                for k in ('id', 'rationale', 'expected')):
+            raise ApiError('invalid_result', 'Case correction needs an ID, rationale and expectation.', repair_scope=True)
+        cid = row['id']
+        citations = row.get('citations')
+        if (cid not in failed or cid not in required or row['expected'].strip() == required[cid]['expected'].strip()
+                or not isinstance(citations, list) or not citations or any(not isinstance(r, dict)
+                    or not isinstance(r.get('reference'), str) or not owner_scope.cited(r['reference'], r.get('quote'), refs)
+                    for r in citations)):
+            raise ApiError('invalid_result', 'Correct only a failed case once and quote its original authority.',
+                           repair_scope=True)
+        if '/' in cid:
+            task_id = cid.split('/', 1)[0]
+            owning_keys = next((t['items'] for t in data.get('completed_tasks', []) if t['id'] == task_id), [])
+            if not any(r['reference'] in (*owning_keys, 'pr', 'plan') for r in citations):
+                raise ApiError('invalid_result', 'Cite the affected task’s feedback or its governing PR or plan.',
+                               repair_scope=True)
+        failed.remove(cid)
+        changes.append(dict(id=cid, before=required[cid], after={**required[cid], 'expected': row['expected'],
+                            'basis': row['rationale']}, citations=citations, rationale=row['rationale']))
+    return changes
 
 
 def bind(report, required, tree):
@@ -148,7 +194,7 @@ def current(batch):
     for task in batch.get('tasks', []):
         if task['status'] == 'complete' and not verified(task.get('review', {}), task_cases(task), task.get('after', {}).get('tree')):
             return False
-    return verified(batch.get('review', {}), combined(batch.get('tasks', [])), batch.get('final_tree'))
+    return verified(batch.get('review', {}), final_cases(batch), batch.get('final_tree'))
 
 
 def require_current(batch):

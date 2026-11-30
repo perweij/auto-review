@@ -2,6 +2,7 @@
 import json
 
 from .common import ApiError
+from .owner_state import feedback_body
 
 POLICY = (
     "Use repair_scope as the original authority. Authorize a repair only for selected feedback, "
@@ -18,7 +19,19 @@ POLICY = (
     "For each blocker, put self-contained reproduction steps in repair_basis.reproducer: include "
     "setup, the exact focused command and fixture name or literal minimal scratch script, expected and observed "
     "results. For a source-traced blocker, name the files, symbols and steps to trace instead. "
-    "Avoid references that require a temporary scratch file after this call.\n"
+    "Avoid references that require a temporary scratch file after this call. "
+    "At each review, check the supported operating scenario against the selected feedback, including subsequent "
+    "owner clarifications. Before authorizing more edits, name the smallest decisive check. An unsupported "
+    "hypothetical edge case belongs in observations. For feedback blockers, quote the applicable feedback in source. "
+    "If a generated case expectation conflicts with those sources, report the case as failed under its old definition "
+    "and propose a case_corrections entry with the case ID, corrected expected behavior, rationale and verbatim "
+    "citations (reference is a selected feedback key, pr or plan). Preserve the scenario and intent. "
+    "Cite all relevant sides of the conflict. Use [] when no correction is needed. Never rewrite an expectation "
+    "just because the implementation fails it. For a correction alone use incomplete with no clarification. "
+    "On recheck, independently compare the revised expectation with the cited sources and verify the candidate. "
+    "Resolve technical choices using the original requirements and established behavior. When those allow a "
+    "conservative choice, preserve user data and recoverability, state the choice and verify it. Ask for a decision "
+    "only when the sources leave materially different product outcomes unresolved.\n"
 )
 
 
@@ -40,6 +53,12 @@ def extend_schema(schema):
     schema['properties']['repair_basis'] = {'type': 'array', 'items': {
         'type': 'object', 'properties': fields, 'required': list(fields), 'additionalProperties': False}}
     schema['required'].append('repair_basis')
+    citation = {'reference': text, 'quote': text}
+    correction = {'id': text, 'expected': text, 'rationale': text, 'citations': {'type': 'array', 'items': {
+        'type': 'object', 'properties': citation, 'required': list(citation), 'additionalProperties': False}}}
+    schema['properties']['case_corrections'] = {'type': 'array', 'items': {
+        'type': 'object', 'properties': correction, 'required': list(correction), 'additionalProperties': False}}
+    schema['required'].append('case_corrections')
     return schema
 
 
@@ -71,3 +90,36 @@ def validate(rows, blockers, scope, keys, *, require_reproducer=False):
         seen.add(row['blocker'])
     if seen != set(blockers):
         invalid('entries must identify exactly the blocking findings')
+
+
+def sources(data):
+    """Only original requirement text is eligible to authorize a correction."""
+    refs = {item['key']: [feedback_body(c['body']) for c in item.get('comments', [])
+                          if c.get('body') and not c.get('system')]
+            for item in data['feedback']}
+    scope = data.get('repair_scope', {})
+    if isinstance(scope.get('pr'), str):
+        refs['pr'] = [scope['pr']]
+    plan = data.get('approved_issue_plan') or scope.get('plan')
+    if isinstance(plan, str):
+        refs['plan'] = [plan]
+    elif isinstance(plan, dict):
+        # Use the approved document, excluding run metadata and implementation reports.
+        spec = plan.get('plan', plan)
+        if isinstance(spec, dict):
+            refs['plan'] = [v for k, v in spec.items() if k in ('document', 'markdown', 'body') and isinstance(v, str)]
+    return refs
+
+
+def cited(reference, quote, refs):
+    return isinstance(quote, str) and bool(quote.strip()) and any(quote in body for body in refs.get(reference, []))
+
+
+def check_repeat_scope(rows, data):
+    if data.get('scope_check'):
+        refs = sources(data)
+        for row in rows or []:
+            if row['kind'] == 'feedback' and not cited(row['reference'], row['source'], refs):
+                raise ApiError('invalid_result', 'Repeated repair needs a verbatim supporting feedback quote, '
+                               'supported scenario and focused reproducer. Record unsupported concerns as observations.',
+                               repair_scope=True)

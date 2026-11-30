@@ -73,6 +73,34 @@ class ContractTest(unittest.TestCase):
         self.assertFalse(contracts.matches(value,[case()],'changed-tree'))
         self.assertFalse(contracts.matches(value,[],'tree'))
 
+    def test_only_failed_case_with_applicable_original_authority_can_be_revised(self):
+        from pr_review import owner_fixes
+        original = case('t/default')
+        data = dict(verification_cases=[original], completed_tasks=[dict(id='t', items=['a'])],
+                    feedback=[dict(key='a', comments=[dict(body='Keep existing defaults.')]),
+                              dict(key='b', comments=[dict(body='Add logging.')])])
+        citation = dict(reference='a', quote='Keep existing defaults.')
+        correction = dict(id=original['id'], expected='Keep the existing default', rationale='The PR retains it',
+                          citations=[citation])
+        report = dict(result([original], 'failed', False), case_corrections=[correction], outcomes=[])
+        for edits in ([dict(reference='b', quote='Add logging.')], [dict(reference='a', quote='invented')],
+                      [dict(reference='t/default', quote=original['basis'])], []):
+            with self.subTest(citations=edits), self.assertRaises(ApiError):
+                contracts.corrections(dict(report, case_corrections=[dict(correction, citations=edits)]), data)
+        with self.assertRaises(ApiError):
+            contracts.corrections(dict(report, case_corrections=[correction, correction]), data)
+        with self.assertRaises(ApiError):
+            contracts.corrections(dict(report, case_results=result([original])['case_results']), data)
+        batch = dict(checkpoint={'tree': 'tree'})
+        self.assertFalse(owner_fixes.reconcile_cases(batch, batch, dict(report, outcomes=[dict(status='clarify')]), data))
+        self.assertNotIn('case_reconciliations', batch)
+        self.assertTrue(owner_fixes.reconcile_cases(batch, batch, report, data))
+        data['verification_cases'] = [batch['case_reconciliations'][0]['after']]
+        report['case_corrections'] = [dict(correction, expected=original['expected'])]
+        self.assertFalse(owner_fixes.reconcile_cases(batch, batch, report, data))
+        self.assertIn('t/default', batch['recovery_stop'])
+        self.assertEqual(len(batch['case_reconciliations']), 1)
+
     def test_fixer_can_add_but_cannot_rewrite_cases(self):
         task = {'verification_cases':[case()]}
         added = case('other','change')

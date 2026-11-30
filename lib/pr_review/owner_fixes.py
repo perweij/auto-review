@@ -1,5 +1,6 @@
 """Dependency-aware owner batches with explicit, recoverable task transitions."""
 import copy
+from datetime import datetime
 import re
 import uuid
 
@@ -137,7 +138,7 @@ MAX_RECOVERY_PLANS = 3
 # Direct repairs before further work requires a fresh progress assessment.
 MAX_CONVERGING_REPAIRS = 3
 CONVERGENCE = ('The alternative-plan budget is used. Repair the failing required verification cases and '
-               'regressions of established behavior. Propose no new verification cases. Reviewers record other '
+               'defects backed by original requirements or regressions of supported behavior. Propose no new cases. Record other '
                'findings as observations.')
 # validate_plan rejects a combined recovery plan that omits a selected item; say so upfront.
 COMBINED_COVERAGE = (' This replans the combined repair: list every selected item in exactly one task. '
@@ -235,12 +236,63 @@ def recover_completed_repair(batch, snapshot, last):
     emit('progress', message=f"Owner task {task['id']}: recovered completed repair; verifying all saved cases.")
 
 
+def disputed_expectation(report):
+    needs_decision = report.get('complete') is False or any(o['status'] == 'clarify' for o in report.get('outcomes', []))
+    return needs_decision and any(r['status'] == 'failed' for r in report.get('case_results', []))
+
+
+def review_scope(batch, target, data):
+    if not automatic(batch):
+        return
+    # Reuse the scheduled independent check. No extra model call to inspect cost.
+    last = next((a for a in reversed(batch.get('attempts', [])) if a['role'] == 'fix' and a.get('status') == 'complete'
+                 and a.get('after', {}).get('tree') == batch['checkpoint']['tree']), {})
+    elapsed = 0
+    if last.get('finished_at') and last.get('started_at'):
+        elapsed = (datetime.fromisoformat(last['finished_at']) - datetime.fromisoformat(last['started_at'])).total_seconds()
+    if target.get('repairs') or elapsed >= 300:
+        data['scope_check'] = ('Before allocating another repair, identify the supported operating scenario, '
+                               'quote its authority, and state the smallest check that decides it. '
+                               'Move unsupported edge cases to observations. Reconcile mistaken generated cases.')
+    history = list(target.get('case_reconciliations', []))
+    if target is batch:
+        for task in data.get('completed_tasks', []):
+            for change in task.get('case_reconciliations', []):
+                history.append({**change, 'id': task['id'] + '/' + change['id']})
+    if history:
+        data['case_reconciliations'] = history
+
+
+def reconcile_cases(batch, target, report, data):
+    changes = owner_contracts.corrections(report, data)
+    if not changes or any(o['status'] == 'clarify' for o in report['outcomes']):
+        return False
+    history = target.setdefault('case_reconciliations', [])
+    for change in changes:
+        if any(old['id'] == change['id'] for old in data.get('case_reconciliations', history)):
+            target['recovery_stop'] = 'Conflicting corrections to the same case require a decision: ' + change['id']
+            return False
+    tree = batch['checkpoint']['tree']
+    history.extend(dict(change, tree=tree, evidence=next(r['evidence'] for r in report['case_results']
+                                                         if r['id'] == change['id'])) for change in changes)
+    if target is not batch:
+        replacements = {c['id']: c['after'] for c in changes}
+        target['verification_cases'] = [replacements.get(c['id'], c) for c in data['verification_cases']]
+        target.pop('fixer_session', None)
+    emit('progress', message='Corrected generated expectations from original requirements. Independently '
+                             'rechecking the same candidate: ' + ', '.join(c['id'] for c in changes))
+    return True
+
+
 def implementation_ready(session, state, batch, task):
     report = task["implementation"]
     while automatic(batch) and (not report['complete'] or any(o['status'] == 'clarify' for o in report['outcomes'])):
         data = context(session, state, batch, task['items'], task['before']['tree'])
         data.update(task={k: task[k] for k in ('id', 'rationale', 'expected')},
                     verification_cases=owner_contracts.task_cases(task), implementation_report=report)
+        if disputed_expectation(report):
+            # An independent checker decides whether the implementation or the generated case is wrong.
+            return True
         if not recovery_plan(session, state, batch, task, data, report):
             break
         task['status'] = 'repairing'
@@ -294,17 +346,19 @@ def converging(target):
     return len(target.get('recovery_attempts', [])) >= MAX_RECOVERY_PLANS
 
 
-def converge(target, review):
+def converge(target, review, data):
     """After the alternative-plan budget, only the established contract blocks.
 
-    A review whose required cases all pass and whose blockers include no
-    regression passes; its blockers stay visible as observations in the report.
+    Keep defects backed by original authority or a regression comparison blocking.
     """
     rows = review.get('repair_basis') or []
     if (not converging(target) or not review['complete'] or not review['blocking']
             or any(o['status'] == 'clarify' for o in review['outcomes'])
             or any(r['status'] not in ('tested', 'source_traced') for r in review.get('case_results', []))
-            or any(row.get('kind') == 'regression' for row in rows)):
+            or any(row.get('kind') in ('regression', 'requirement') for row in rows)):
+        return review
+    refs = owner_scope.sources(data)
+    if any(owner_scope.cited(row['reference'], row.get('source'), refs) for row in rows):
         return review
     deferred = list(review['blocking'])
     emit('progress', message='Required verification passed after the alternative-plan budget; '
@@ -407,10 +461,9 @@ def recovery_plan(session, state, batch, target, data, report):
                     previous_approaches=history, earlier_replanned_approaches=earlier,
                     plan_budget=dict(this_plan=len(history) + 1, limit=MAX_RECOVERY_PLANS),
                     instruction='Choose a different approach within the original contract. If the blockers report '
-                                'new states of a behavior that earlier reviews or cases already covered, enumerate '
-                                'every condition that behavior depends on and cover the whole set in this plan, '
-                                'not only the newly reported state. In the last plan of the budget, prefer a simpler '
-                                'behavior that is correct in every state over special handling for more states. For repair, explain '
+                                'new states of a behavior already covered, trace the supported scenario to its original '
+                                'authority and target the smallest decisive check. Avoid hypothetical variants. '
+                                'Prefer a simpler behavior that covers the supported scenarios. For repair, explain '
                                 'the approach and cite the source that answers any clarification. Consider simplifying '
                                 'a previous repair that introduced a new obligation. Choose clarify '
                                 'if a human decision is needed. Choose repeated_failure only if earlier attempts '
@@ -582,11 +635,29 @@ def run_task(session, state, batch, task):
         data["implementation_report"] = task["implementation"]
         if task.get("review", {}).get("complete") is False:
             data["previous_incomplete_review"] = task["review"]
+        review_scope(batch, task, data)
+        if saved_review is not None and data.get('scope_check'):
+            try:
+                owner_scope.validate(saved_review['repair_basis'], saved_review['blocking'], data['repair_scope'],
+                                     task['items'], require_reproducer=True)
+                owner_scope.check_repeat_scope(saved_review['repair_basis'], data)
+            except ApiError:
+                # An older rejection may predate source quotes and replayable checks.
+                saved_review = None
         review = saved_review if saved_review is not None else task_review(session, state, batch, task, data)
         saved_review = None
         owner_contracts.bind(review, owner_contracts.task_cases(task), batch["checkpoint"]["tree"])
+        if automatic(batch) and review.get('case_corrections'):
+            if reconcile_cases(batch, task, review, data):
+                task.update(review=review, after=batch['checkpoint'], status='reviewing')
+                session.save(state)
+                continue
+            if task.get('recovery_stop'):
+                task.update(review=review, after=batch['checkpoint'], status='needs_attention')
+                session.save(state)
+                return False
         if automatic(batch):
-            review = converge(task, review)
+            review = converge(task, review, data)
         owner_scope.remember_observations(batch, review)
         task["review"] = review
         task["after"] = batch["checkpoint"]
@@ -648,7 +719,15 @@ def final_review(session, state, batch):
         session.save(state)
         batch["checkpoint"] = owner_format.gate(session, state, batch, batch["baseline"], batch["checkpoint"], final=True)
         data = context(session, state, batch, keys, batch["baseline"])
-        data["verification_cases"] = owner_contracts.combined(batch["tasks"])
+        data["verification_cases"] = owner_contracts.final_cases(batch)
+        review_scope(batch, batch, data)
+        last_fix = next((a for a in reversed(batch.get('attempts', [])) if a['role'] == 'fix'), {})
+        if (last_fix.get('after', {}).get('tree') == batch['checkpoint']['tree']
+                and last_fix.get('status') == 'complete' and isinstance(last_fix.get('result'), dict)
+                and disputed_expectation(last_fix['result'])):
+            report = last_fix['result']
+            data['disputed_implementation'] = dict(summary=report['summary'], blocking=report.get('blocking', []),
+                failed_cases=[r for r in report['case_results'] if r['status'] == 'failed'])
         data["scope"] = "Review the combined diff and all completed outcomes, including interactions between tasks. For approved issues, verify the entire approved plan and every acceptance criterion, not just individual step outcomes."
         if batch.get("review", {}).get("complete") is False:
             data["previous_incomplete_review"] = batch["review"]
@@ -661,8 +740,16 @@ def final_review(session, state, batch):
         _, review = acceptance.review_owner(session, state, batch, keys, data)
         review = validate_result(review, keys)
         owner_contracts.bind(review, data["verification_cases"], batch["checkpoint"]["tree"])
+        if automatic(batch) and review.get('case_corrections'):
+            batch.update(review=review, review_tree=batch['checkpoint']['tree'])
+            if reconcile_cases(batch, batch, review, data):
+                session.save(state)
+                continue
+            if batch.get('recovery_stop'):
+                batch.update(status='paused', error=batch['recovery_stop'])
+                return
         if automatic(batch):
-            review = converge(batch, review)
+            review = converge(batch, review, data)
         owner_scope.remember_observations(batch, review)
         batch["review"] = review
         batch['review_tree'] = batch['checkpoint']['tree']
@@ -697,7 +784,8 @@ def final_review(session, state, batch):
             if result.get('verification_cases'):
                 raise ApiError('invalid_result', 'Integration repair must preserve the completed task contracts; explicitly replan new requirements.')
             owner_contracts.bind(result, data["verification_cases"], batch["checkpoint"]["tree"])
-            while automatic(batch) and (not result['complete'] or any(o['status'] == 'clarify' for o in result['outcomes'])):
+            while (automatic(batch) and not disputed_expectation(result)
+                   and (not result['complete'] or any(o['status'] == 'clarify' for o in result['outcomes']))):
                 if not recovery_plan(session, state, batch, batch, data, result):
                     batch['error'] = batch['recovery_stop']
                     batch.pop('combined_repair_pending', None)
@@ -707,6 +795,10 @@ def final_review(session, state, batch):
                 if result.get('verification_cases'):
                     raise ApiError('invalid_result', 'Integration repair must preserve completed task contracts.')
                 owner_contracts.bind(result, data['verification_cases'], batch['checkpoint']['tree'])
+            if automatic(batch) and disputed_expectation(result):
+                batch.pop('combined_repair_pending', None)
+                session.save(state)
+                continue
             if not result["complete"] or any(o["status"] == "clarify" for o in result["outcomes"]):
                 batch["status"] = "paused"
                 return
