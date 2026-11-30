@@ -285,6 +285,7 @@ Implementation turns and repair cycles are reported separately. JSON results
 include execution stage, cycle counts and stop reason. Adjudication consumes the
 same runtime/quota allowance as other model work.
 
+
 Runtime is cumulative active execution across resumes. Weekly usage is an
 account-wide observation in percentage points, not a token-derived estimate or
 exact attribution to this job. Codex quota monitoring uses its supported local
