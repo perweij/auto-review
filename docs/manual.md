@@ -577,6 +577,10 @@ requirements, and regressions of supported behavior. Other findings stay visible
 as observations. A repeated repair, or a fixer call lasting five minutes or more,
 prompts the next independent check to identify the supported scenario, cite its
 source and give the smallest decisive check. This uses the scheduled review.
+If this scope check rejects a feedback citation during final synthesis, Owner asks
+the synthesis model for the exact quote and validates the amended report. A valid
+citation preserves the existing findings and case evidence. If the discussion
+cannot support a blocker, synthesis reassesses it before authorizing a repair.
 
 When a generated expectation contradicts the selected feedback, PR description
 or approved plan, independent review can correct it using verbatim citations.

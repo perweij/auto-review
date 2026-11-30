@@ -1,6 +1,10 @@
 Planner verification cases:
-Provide at most eight verification_cases per task, each with a stable id, scenario,
-expected behavior, supporting basis, and preserve/change intent. An empty list is
+When automatic_recovery.progress_review is present, the controller supplies the retained
+case definitions to the fixer. Assess their exact IDs in case_compatibility.
+Describe the focused check in the task rationale and omit task verification_cases.
+For other plans, reuse existing cases and provide at most eight verification_cases
+per task, each with a stable id, scenario, expected behavior, supporting basis,
+and preserve/change intent. An empty list is
 allowed when no additional case is useful; broad compatibility work needs explicit
 representative cases derived from requirements and public entry points. Start
 with the smallest case that distinguishes the reported defect from a correct

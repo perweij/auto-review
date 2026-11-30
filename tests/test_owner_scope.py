@@ -47,9 +47,10 @@ class OwnerScopeTest(unittest.TestCase):
         data = dict(feedback=[dict(key='thread:1', comments=[dict(body='Only one process runs.')])])
         owner_fixes.review_scope(batch, {}, data)
         self.assertIn('scope_check', data)
-        row = dict(kind='feedback', reference='thread:1', source='Two concurrent writers')
-        with self.assertRaisesRegex(ApiError, 'verbatim'):
+        row = dict(blocker='Supported use still fails', kind='feedback', reference='thread:1', source='Two concurrent writers')
+        with self.assertRaisesRegex(ApiError, 'verbatim') as caught:
             owner_scope.check_repeat_scope([row], data)
+        self.assertEqual(caught.exception.details['invalid_feedback_citations'], [row['blocker']])
         row['source'] = 'Only one process runs.'
         owner_scope.check_repeat_scope([row], data)
         batch['checkpoint']['tree'] = 'other'

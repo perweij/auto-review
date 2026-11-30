@@ -131,6 +131,32 @@ class ContractTest(unittest.TestCase):
         tasks = [{'id':t,'status':'complete','verification_cases':[case()]} for t in ['p1-a','p1-b']]
         self.assertEqual(['p1-a/explicit','p1-b/explicit'],[c['id'] for c in contracts.combined(tasks)])
 
+    def test_progress_plan_inherits_combined_cases_without_redeclaring_them(self):
+        from pr_review import owner_fixes
+        retained = [case('first/explicit'), case('second/explicit')]
+        recovery = dict(verification_cases=retained, progress_review={'stopping_reason': 'Repair limit'})
+        schema = owner_providers.output_schema('plan', ['a'], recovery=recovery)['properties']
+        task_schema = schema['tasks']['items']
+        self.assertNotIn('verification_cases', task_schema['properties'])
+        self.assertNotIn('verification_cases', task_schema['required'])
+        self.assertFalse(task_schema['additionalProperties'])
+        self.assertEqual(['first/explicit', 'second/explicit'], schema['case_compatibility']['required'])
+        ordinary = owner_providers.output_schema('plan', ['a'], recovery=dict(verification_cases=retained))
+        self.assertIn('verification_cases', ordinary['properties']['tasks']['items']['required'])
+
+        task = dict(id='repair', rationale='Replay the failed check', depends_on=[], items=['a'],
+                    expected=[dict(item='a', outcome='Explicit choice wins')])
+        plan = dict(decision='repair', basis='A new focused replay isolates the cause', tasks=[task],
+                    case_compatibility={c['id']: dict(effect='preserved', behavior=c['expected']) for c in retained})
+        items = [dict(key='a')]
+        self.assertEqual('repair', owner_fixes.validate_plan(plan, items, recovery=recovery)[0]['id'])
+        with self.assertRaises(ApiError):
+            owner_fixes.validate_plan(dict(plan, case_compatibility={}), items, recovery=recovery)
+        with self.assertRaises(ApiError) as err:
+            owner_fixes.validate_plan(dict(plan, tasks=[dict(task, verification_cases=[case('extra')])]),
+                                      items, recovery=recovery)
+        self.assertTrue(err.exception.details['contract_conflict'])
+
     def test_provider_schemas_use_same_cases_and_evidence(self):
         for role in ('plan','fix','review'):
             schema = owner_providers.output_schema(role,['issue:key'])

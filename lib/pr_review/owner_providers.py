@@ -38,12 +38,17 @@ REVIEW = obj({"summary": TEXT, "outcomes": OUTCOMES, "checks": STRINGS, "case_re
               "blocking": STRINGS})
 
 
-def output_schema(role, keys, *, recovery=False, retained_cases=()):
+def output_schema(role, keys, *, recovery=None):
     schema = copy.deepcopy(PLAN if role == "plan" else REVIEW if role == "review" else RESULT)
     if recovery:
+        if 'progress_review' in recovery:
+            task = schema['properties']['tasks']['items']
+            del task['properties']['verification_cases']
+            task['required'].remove('verification_cases')
         schema['properties']['decision'] = {'type': 'string', 'enum': ['repair', 'clarify', 'repeated_failure']}
         schema['properties']['basis'] = TEXT
         schema['required'].extend(['decision', 'basis'])
+        retained_cases = recovery.get('verification_cases', [])
         if retained_cases:
             verdict = obj({'effect': {'type': 'string', 'enum': ['preserved', 'conflicts']}, 'behavior': TEXT})
             schema['properties']['case_compatibility'] = obj({c['id']: verdict for c in retained_cases})
@@ -230,10 +235,10 @@ def context_prompt(instructions, context, directory, *, materialize=False):
     return prompt, root
 
 
-def finding_progress(batch, keys):
+def finding_progress(batch, role, context):
     """Label the provider's scope and task completion by original selection position."""
     items = batch.get('items', [])
-    active = set(keys).intersection(items)
+    active = {item['key'] for item in context.get('feedback', [])}.intersection(items)
     if not active:
         return ''
 
@@ -251,8 +256,19 @@ def finding_progress(batch, keys):
             return f'all {len(items)}'
         return ', '.join(str(i) for i, key in enumerate(items, 1) if key in group) or 'none'
 
-    labels = [f'Items completed: {positions(completed)}', f'Items left: {positions(left)}',
-              f'Active now: {positions(active)}']
+    combined_fix = role == 'fix' and 'scope' in context
+    combined_plan = role == 'plan' and 'automatic_recovery' in context and 'task' not in context
+    if combined_fix or combined_plan:
+        labels = [f'Individual findings complete: {len(completed)}/{len(items)}',
+                  'Planning combined repair' if combined_plan else 'Combined repair']
+        report = context['automatic_recovery']['findings'] if combined_plan else context.get('review_findings', {})
+        if report.get('assessment') == 'changes_requested':
+            count = len(report['blocking'])
+            labels.append(f"Last review reported {count} blocker{'s' if count != 1 else ''}")
+    else:
+        current = 'Planning items' if role == 'plan' else 'Active now'
+        labels = [f'Items completed: {positions(completed)}', f'Items left: {positions(left)}',
+                  f'{current}: {positions(active)}']
     if skipped:
         labels.append(f'Skipped: {positions(skipped)}')
     return '[' + ' · '.join(labels) + ']'
@@ -288,7 +304,7 @@ def _invoke(session, state, batch, role, context, failed_resume=None):
     schema = directory / "schema.json"
     keys = [item["key"] for item in context.get("feedback", [])]
     recovery = context.get('automatic_recovery', {})
-    shape = output_schema(role, keys, recovery=bool(recovery), retained_cases=recovery.get('verification_cases', []))
+    shape = output_schema(role, keys, recovery=recovery)
     scoped = role == 'review' and 'repair_scope' in context
     if scoped:
         owner_scope.extend_schema(shape)
@@ -366,8 +382,7 @@ def _invoke(session, state, batch, role, context, failed_resume=None):
                          "outcome. For each case, state the concrete observable behavior after this repair and mark "
                          "whether it preserves or conflicts with the expectation. "
                          "Revise the approach to preserve the expectations. If changing one requires a human decision, "
-                         "choose clarify and state the precise question and case ID in basis. Reuse existing cases; "
-                         "add a case only for distinct required behavior.\n")
+                         "choose clarify and state the precise question and case ID in basis.\n")
     if context.get('prior_probes') or context.get('previous_blockers') or context.get('review_findings'):
         instructions += ("Start with the saved reproduction and its referenced code. Validate earlier evidence against "
                          "the current candidate and current feedback. Expand the search when a dependency, changed "
@@ -489,7 +504,7 @@ def _invoke(session, state, batch, role, context, failed_resume=None):
             result = run(args, cwd=cwd, env=env, input_bytes=prompt.encode(),
                          timeout=Runtime.environment().model_timeout, stdout_path=directory / "events.jsonl",
                          stderr_path=directory / "stderr.log", model_events=True, stage="owner-" + role,
-                         progress_label=finding_progress(batch, keys), on_line=observe if task is not None else None,
+                         progress_label=finding_progress(batch, role, context), on_line=observe if task is not None else None,
                          usage_call={**usage.choice('owner/' + role, choice), 'resumed': resumed,
                                      'persistent_fixer': task is not None})
             if role == 'review' and batch.get('environment_profile'):

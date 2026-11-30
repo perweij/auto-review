@@ -53,7 +53,9 @@ def validate_plan(value, items, *, recovery=None):
         if "verification_cases" in task:
             owner_contracts.cases(task["verification_cases"], code="invalid_plan")
             if recovery and 'progress_review' in recovery and any(c['id'] not in retained for c in task['verification_cases']):
-                raise ApiError('invalid_plan', 'Target the new evidence within the retained cases.', contract_conflict=True)
+                raise ApiError('invalid_plan', 'Omit task verification_cases during progress review. Assess the retained '
+                               'IDs in case_compatibility and describe the focused check in the task rationale.',
+                               contract_conflict=True)
             if retained:
                 for case in task['verification_cases']:
                     if case['id'] in retained and case != retained[case['id']]:

@@ -82,6 +82,11 @@ class Adapter:
     def validate(self, run, value, *, new):
         raise NotImplementedError
 
+    def validate_new(self, run, value, *, allow_correction):
+        """Validate a new report and return the value to record, including any field corrections."""
+        self.validate(run, value, new=True)
+        return value
+
     def correctable(self, error):
         return False
 
@@ -431,14 +436,13 @@ def produce_synthesis(run, adapter, trace_handle=None):
     for attempt in range(adapter.corrections + 1):
         try:
             value = adapter.structured(run, 'synthesis')
-            adapter.validate(run, value, new=True)
-            return value
+            return adapter.validate_new(run, value, allow_correction=attempt < adapter.corrections)
         except ApiError as exc:
             if attempt >= adapter.corrections or not adapter.correctable(exc):
                 raise
             from . import session_trace
             session_trace.restart(trace_handle, 'format_correction', str(exc))
-            say('Correcting the synthesis result format; reviewer reports are not rerun.')
+            say('Retrying synthesis after validation failed. Reusing available reviewer reports.')
             adapter.render_synthesis(run, correction=str(exc))
 
 

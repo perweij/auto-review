@@ -281,6 +281,7 @@ class RecoveryTest(unittest.TestCase):
                 plan['tasks'][0]['verification_cases'] = [case]
                 recovery = data.get('automatic_recovery', {})
                 if 'progress_review' in recovery:
+                    del plan['tasks'][0]['verification_cases']
                     decisions.append(recovery['findings']['repair_basis'][0]['reproducer'])
                     self.assertTrue(recovery['progress_review']['earlier_evidence'])
                     if not approve:

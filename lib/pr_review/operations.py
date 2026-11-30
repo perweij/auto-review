@@ -226,11 +226,7 @@ def processing_text(session, request, prompt, kind, comment_id):
     env, _ = environment(configuration['processing_provider'])
     with locked(session.pr_lock), operation({**owner(session.manifest, session.root), 'kind': kind}), usage.operation(session.root):
         with tempfile.TemporaryDirectory(prefix='pr-review-adapt-') as neutral:
-            args = adaptation_command(configuration)
-            if kind == 'elaborate' and configuration['processing_provider'] == 'codex':
-                args[2:2] = ['--disable', 'shell_tool', '--disable', 'unified_exec',
-                             '--disable', 'multi_agent', '-c', 'web_search=disabled']
-                args = ['sandbox_mode=read-only' if a == 'sandbox_mode=danger-full-access' else a for a in args]
+            args = adaptation_command(configuration, text_only=kind == 'elaborate')
             result = process(args, cwd=neutral, env=env, timeout=Runtime.environment().model_timeout,
                              input_bytes=prompt.encode(), model_events=True, stage=kind,
                              usage_call=usage.choice(kind, validate(configuration)['processing']))

@@ -34,13 +34,32 @@ class FindingProgressTest(unittest.TestCase):
             dict(items=['d', 'b'], status='reviewing'),
             dict(items=['c'], status='skipped'),
             dict(items=['e'], status='queued')])
-        self.assertEqual(owner_providers.finding_progress(batch, ['d', 'b']),
+        self.assertEqual(owner_providers.finding_progress(batch, 'review', {'feedback': [{'key': 'd'}, {'key': 'b'}]}),
                          '[Items completed: 1 · Items left: 2, 4, 5 · Active now: 2, 4 · Skipped: 3]')
 
     def test_planning_before_tasks_exist(self):
         batch = dict(items=['a', 'b'])
-        self.assertEqual(owner_providers.finding_progress(batch, batch['items']),
-                         '[Items completed: none · Items left: all 2 · Active now: all 2]')
+        self.assertEqual(owner_providers.finding_progress(batch, 'plan', {'feedback': [{'key': 'a'}, {'key': 'b'}]}),
+                         '[Items completed: none · Items left: all 2 · Planning items: all 2]')
+
+    def test_combined_repair_reports_review_blockers_after_individual_checks(self):
+        items = [str(i) for i in range(15)]
+        batch = dict(items=items, tasks=[dict(items=items, status='complete')])
+        context = dict(feedback=[dict(key=k) for k in items], scope='Review the combined diff',
+                       review_findings=dict(assessment='changes_requested', blocking=['First', 'Second']))
+        self.assertEqual(owner_providers.finding_progress(batch, 'fix', context),
+                         '[Individual findings complete: 15/15 · Combined repair · Last review reported 2 blockers]')
+
+    def test_combined_recovery_plan_distinguishes_skips_and_task_planning(self):
+        batch = dict(items=['a', 'b'], tasks=[dict(items=['a'], status='complete'), dict(items=['b'], status='skipped')])
+        context = dict(feedback=[dict(key='a')], automatic_recovery=dict(findings=dict(
+            assessment='changes_requested', blocking=['One'])))
+        self.assertEqual(owner_providers.finding_progress(batch, 'plan', context),
+                         '[Individual findings complete: 1/2 · Planning combined repair · Last review reported 1 blocker · Skipped: 2]')
+        batch['tasks'][0]['status'] = 'repairing'
+        context['task'] = dict(id='t1')
+        self.assertEqual(owner_providers.finding_progress(batch, 'plan', context),
+                         '[Items completed: none · Items left: 1 · Planning items: 1 · Skipped: 2]')
 
 
 def scope_basis(blockers, key):

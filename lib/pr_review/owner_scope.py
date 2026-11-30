@@ -22,7 +22,8 @@ POLICY = (
     "Avoid references that require a temporary scratch file after this call. "
     "At each review, check the supported operating scenario against the selected feedback, including subsequent "
     "owner clarifications. Before authorizing more edits, name the smallest decisive check. An unsupported "
-    "hypothetical edge case belongs in observations. For feedback blockers, quote the applicable feedback in source. "
+    "hypothetical edge case belongs in observations. For feedback blockers, use one verbatim excerpt from the "
+    "referenced comment as the entire source field. Put explanations and other references in scenario or impact. "
     "If a generated case expectation conflicts with those sources, report the case as failed under its old definition "
     "and propose a case_corrections entry with the case ID, corrected expected behavior, rationale and verbatim "
     "citations (reference is a selected feedback key, pr or plan). Preserve the scenario and intent. "
@@ -118,8 +119,9 @@ def cited(reference, quote, refs):
 def check_repeat_scope(rows, data):
     if data.get('scope_check'):
         refs = sources(data)
-        for row in rows or []:
-            if row['kind'] == 'feedback' and not cited(row['reference'], row['source'], refs):
-                raise ApiError('invalid_result', 'Repeated repair needs a verbatim supporting feedback quote, '
-                               'supported scenario and focused reproducer. Record unsupported concerns as observations.',
-                               repair_scope=True)
+        invalid = [row['blocker'] for row in rows or [] if row['kind'] == 'feedback'
+                   and not cited(row['reference'], row['source'], refs)]
+        if invalid:
+            raise ApiError('invalid_result', 'Repeated repair needs a verbatim supporting feedback quote for '
+                           + ', '.join(invalid) + '. Record unsupported concerns as observations.',
+                           repair_scope=True, invalid_feedback_citations=invalid)

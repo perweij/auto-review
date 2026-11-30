@@ -151,13 +151,16 @@ def probe_command(provider, runtime, response):
             "-c", "project_doc_max_bytes=0", "--ephemeral", "--json", "-o", str(response), "--", prompt]
 
 
-def adaptation_command(settings):
+def adaptation_command(settings, *, text_only=False):
     from .settings import validate
     choice = validate(settings)['processing']
     provider, model, effort = choice['provider'], choice['model'], choice['effort']
     if provider == "codex":
+        policy = (["--disable", "shell_tool", "--disable", "unified_exec", "--disable", "multi_agent",
+                   "-c", "web_search=disabled", "-c", "sandbox_mode=read-only", "-c", "approval_policy=never"]
+                  if text_only else codex_settings())
         return ["codex", "exec", "-m", model, "--strict-config", "--skip-git-repo-check", "-c", "model_reasoning_effort=" + effort,
-                *codex_settings(), "-c", "project_doc_max_bytes=0", "--ephemeral", "--json", "-"]
+                *policy, "-c", "project_doc_max_bytes=0", "--ephemeral", "--json", "-"]
     return ["claude", *claude_settings(), "-p", "--model", model, "--effort", effort, "--tools", "", "--strict-mcp-config",
             "--mcp-config", '{"mcpServers":{}}', "--no-session-persistence", "--output-format", "json"]
 

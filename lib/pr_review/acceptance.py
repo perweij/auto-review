@@ -13,7 +13,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from .common import ApiError, ROOT, digest, now
-from . import owner_scope, cache, isolation, owner_contracts, owner_providers, providers, review_engine, review_workspace, validation, test_evidence, review_history, owner_git
+from . import owner_citations, owner_scope, cache, isolation, owner_contracts, owner_providers, providers, review_engine, review_workspace, validation, test_evidence, review_history, owner_git
 from .common import state_root
 from .processes import Cancelled
 from .storage import atomic_bytes, hash_bytes, json_bytes, write_json
@@ -590,10 +590,21 @@ class OwnerAdapter(AcceptanceAdapter):
             raise ApiError('invalid_result', 'A repair requires confirmed or source-traced behavior.')
         owner_scope.validate(rows, [f['id'] for f in blockers],
                              owner_scope.contract(self.batch), self.keys(), require_reproducer=new)
-        owner_scope.check_repeat_scope(rows, self.data)
         owner_contracts.corrections(value, self.data)
         validate_escalations(escalations, blockers, earlier_rounds(self.batch))
+        owner_scope.check_repeat_scope(rows, self.data)
         return result
+
+    def validate_new(self, run, value, *, allow_correction):
+        try:
+            self.validate(run, value, new=True)
+        except ApiError as exc:
+            rejected = exc.details.get('invalid_feedback_citations')
+            if not allow_correction or not rejected:
+                raise
+            value = owner_citations.correct(run, value, rejected, self.data)
+            self.validate(run, value, new=True)
+        return value
 
 
 # ---- entry points ---------------------------------------------------------------------------------------

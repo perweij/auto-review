@@ -527,6 +527,95 @@ class IncompleteSynthesisTest(EngineFixture):
         self.assertEqual(['The broken environment hid the evidence'], review['blocking'])
 
 
+class FeedbackCitationTest(EngineFixture):
+    def setUp(self):
+        super().setUp()
+        self.data['scope_check'] = 'Quote original feedback'
+        self.verdict('changes_requested', findings=[finding('F1', blocking=True), finding('F2', blocking=True)])
+        self.report = read_json(self.result_file)
+        self.report.update(repair_basis=[dict(blocker=f['id'], reference=k, kind='feedback',
+            source='“Please fix this” (the original comment)', scenario='Read the saved result',
+            impact='The reader fails', reproducer='Read the saved result twice')
+            for k, f in zip(KEYS, self.report['findings'])], case_corrections=[], escalations=[])
+        self.result_file.write_text(json.dumps(self.report))
+
+    def reply(self, argv, kwargs, quotes):
+        self.assertEqual('citation-correction', kwargs['stage'])
+        self.assertEqual(self.batch['settings']['final_review']['synthesis']['model'], kwargs['usage_call']['model'])
+        self.assertFalse(list(Path(kwargs['cwd']).iterdir()))
+        requests = json.loads(kwargs['input_bytes'].split(b'\n', 1)[1])
+        self.assertEqual(set(requests), {'F1', 'F2'})
+        self.assertEqual(requests['F1']['comments'], ['Please fix this'])
+        self.assertEqual(requests['F2']['repair_basis'], self.report['repair_basis'][1])
+        if argv[0] == 'codex':
+            self.assertIn('sandbox_mode=read-only', argv)
+            schema = read_json(Path(argv[argv.index('--output-schema') + 1]))
+            Path(argv[argv.index('-o') + 1]).write_text(json.dumps(quotes))
+            events = [{'type': 'turn.completed'}]
+        else:
+            self.assertEqual(argv[argv.index('--tools') + 1], '')
+            schema = json.loads(argv[argv.index('--json-schema') + 1])
+            events = [dict(type='result', subtype='success', structured_output=quotes)]
+        self.assertEqual(set(schema['required']), {'F1', 'F2'})
+        return Mock(returncode=0, events=events)
+
+    def verify_supported(self, provider):
+        self.configure(self.SLOTS, dict(provider=provider, model='test-model', effort='high'))
+        def answer(argv, **kwargs):
+            return self.reply(argv, kwargs, dict(F1='Please fix this', F2='Please fix this'))
+        with patch('pr_review.owner_citations.process', side_effect=answer) as focused:
+            result = self.review()
+            expected = dict(self.report, repair_basis=[dict(row, source='Please fix this') for row in self.report['repair_basis']])
+            self.assertEqual(expected, result.value)
+            self.assertTrue(self.review().reused)
+        focused.assert_called_once()
+        self.assertEqual(self.counts(), {'reviewer-1': 1, 'reviewer-2': 1, 'synthesis': 1, 'citation-correction': 1})
+
+    def test_codex_quote_only_correction_keeps_original_evidence(self):
+        self.verify_supported('codex')
+
+    def test_claude_quote_only_correction_keeps_original_evidence(self):
+        self.verify_supported('claude')
+
+    def test_unsupported_quote_requires_a_separate_blocker_reassessment(self):
+        def answer(argv, **kwargs):
+            reply = self.reply(argv, kwargs, dict(F1='Please fix this', F2=None))
+            # Only the subsequent full synthesis can reclassify a finding.
+            self.report['findings'][1]['blocking'] = False
+            self.report['repair_basis'] = [dict(self.report['repair_basis'][0], source='Please fix this')]
+            self.result_file.write_text(json.dumps(self.report))
+            return reply
+        with patch('pr_review.owner_citations.process', side_effect=answer) as focused:
+            result = self.review()
+        focused.assert_called_once()
+        self.assertEqual(result.value, self.report)
+        self.assertIn('Reassess the authority and blocking status of F2', self.stdin_copy.read_text())
+        [draft] = (self.workspace() / 'prompts').glob('citation-*/reassessment-input.json')
+        self.assertIn(str(draft), self.stdin_copy.read_text())
+        self.assertEqual(read_json(draft)['repair_basis'][0]['source'], 'Please fix this')
+        self.assertEqual(self.counts(), {'reviewer-1': 1, 'reviewer-2': 1, 'synthesis': 2, 'citation-correction': 1})
+
+    def test_citation_response_cannot_change_the_assessment(self):
+        def answer(argv, **kwargs):
+            return self.reply(argv, kwargs, dict(F1='Please fix this', F2='Please fix this', assessment='passed'))
+        with patch('pr_review.owner_citations.process', side_effect=answer) as focused:
+            with self.assertRaisesRegex(ApiError, 'verbatim'):
+                self.review()
+        focused.assert_called_once()
+        self.assertIn('must cover exactly F1, F2', self.stdin_copy.read_text())
+        self.assertFalse((self.workspace() / 'reviews/synthesis.json').exists())
+
+    def test_invented_quote_cannot_replace_the_blocker_or_repeat_forever(self):
+        def answer(argv, **kwargs):
+            return self.reply(argv, kwargs, dict(F1='Invented quote', F2='Please fix this'))
+        with patch('pr_review.owner_citations.process', side_effect=answer) as focused:
+            with self.assertRaisesRegex(ApiError, 'verbatim'):
+                self.review()
+        focused.assert_called_once()
+        self.assertEqual(self.counts()['synthesis'], 2)
+        self.assertFalse((self.workspace() / 'reviews/synthesis.json').exists())
+
+
 class NonBlockingObservationTest(EngineFixture):
     """Decision 9: observations stay in engine artifacts; only blocking findings reach legacy proof."""
 
