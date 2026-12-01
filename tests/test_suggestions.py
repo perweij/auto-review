@@ -99,7 +99,7 @@ class SuggestionTest(unittest.TestCase):
         payload = publication.make_actions(self.session, self.state)[0]['payload']
         inline = payload['comments'][0]
         self.assertEqual((inline['start_line'], inline['line'], inline['side']), (1, 2, 'RIGHT'))
-        self.assertIn('```suggestion\n    replacement\n\n```\n\n\n<!-- pr-review', inline['body'])
+        self.assertIn('```suggestion\n    replacement\n\n```\n\nModel assessment: F1: Unrated · non-blocking\n\n<!-- pr-review', inline['body'])
         self.assertEqual(payload['commit_id'], self.f.head)
         c['suggestion']['replacement'] = ''
         self.accepted(c)
@@ -291,7 +291,7 @@ class SuggestionTest(unittest.TestCase):
             s.generate(self.run)
         state = self.session.load()
         a, b = state['comments']
-        self.assertEqual(a['body'], 'Comment 1')
+        self.assertEqual(a['body'], test_api.default_finding_body(1))
         self.assertEqual(a['placement']['line'], 2)
         self.assertFalse(a['human_edited'])
         self.assertTrue(s.verified(self.session, a))
@@ -308,7 +308,7 @@ class SuggestionTest(unittest.TestCase):
         self.assertIn('generation is incomplete', '\n'.join(s.blockers(self.session, c, self.state)))
         self.f.change('suggestion-remove', comment='p1')
         c = self.session.load()['comments'][0]
-        self.assertEqual(c['body'], 'Comment 1')
+        self.assertEqual(c['body'], test_api.default_finding_body(1))
         self.assertEqual(s.blockers(self.session, c, self.session.load()), [])
 
     def test_regeneration_keeps_history_without_becoming_a_manual_decision(self):
@@ -388,7 +388,7 @@ class SuggestionTest(unittest.TestCase):
         c = result['review']['comments'][0]
         self.assertNotIn('suggestion', c)
         self.assertEqual(c['placement']['line'], 1)
-        self.assertEqual(c['body'], 'Comment 1')
+        self.assertEqual(c['body'], test_api.default_finding_body(1))
 
     def test_body_edit_and_placement_invalidate_verification(self):
         c = self.attach()
@@ -447,7 +447,7 @@ class SuggestionTest(unittest.TestCase):
                 for key in ('finding_ids', 'classification', 'title', 'evidence', 'locations', 'placement'):
                     self.assertEqual(c[key], original[key], key)
                 self.assertNotIn('suggestion', c)
-                self.assertEqual(c['body'], 'Comment 1' if 'source_comment' in source else 'Historical document')
+                self.assertEqual(c['body'], test_api.default_finding_body(1) if 'source_comment' in source else 'Historical document')
                 self.assertTrue(c['human_edited'])
 
     def test_cross_generation_recovery_does_not_reuse_colliding_finding_ids(self):
@@ -467,7 +467,7 @@ class SuggestionTest(unittest.TestCase):
                 c = next(c for c in result['review']['comments'] if c['id'] == result['changed'][0])
                 self.assertNotIn('suggestion', c)
                 self.assertEqual(c['finding_ids'], ['F2'] if destination else [])
-                self.assertEqual(c['body'], 'Comment 1')
+                self.assertEqual(c['body'], test_api.default_finding_body(1))
                 self.assertEqual(c['provenance']['generation'], old)
 
     def test_changed_model_settings_after_prepare_prevent_publication(self):

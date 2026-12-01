@@ -18,6 +18,10 @@ from pr_review.state import Session
 from pr_review import publication
 
 
+def default_finding_body(index):
+    return f"Comment {index}\n\nModel assessment: F{index}: Unrated · non-blocking"
+
+
 class ApiTest(unittest.TestCase):
     def setUp(self):
         telemetry = patch('pr_review.usage_quota.read', return_value={'status': 'unavailable', 'meters': []})
@@ -124,13 +128,37 @@ class ApiTest(unittest.TestCase):
 
     def test_edit_unstages_entire_comment_and_preserves_original_version(self):
         self.change("stage", comment="p1")
-        self.change("edit", comment="p1", body="Comment 1")
+        self.change("edit", comment="p1", body=default_finding_body(1))
         self.assertEqual(self.session.load()["comments"][0]["status"], "staged")
         self.change("edit", comment="p1", body="Human wording\nsecond paragraph")
         c = self.session.load()["comments"][0]
         self.assertEqual(c["status"], "unstaged")
-        self.assertEqual(c["versions"][0]["body"], "Comment 1")
+        self.assertEqual(c["versions"][0]["body"], default_finding_body(1))
         self.assertEqual(self.git("diff", "--cached"), "")
+
+    def test_existing_unedited_finding_gets_one_assessment_in_preview_and_post(self):
+        state = self.session.load()
+        del state['assessment_footers_initialized']
+        state['comments'][0].update(body='Check these two cases.', finding_ids=['F2', 'F1'])
+        state['comments'][1].update(body='Already staged.', status='staged')
+        self.session.save(state)
+        synthesis = read_json(self.path / 'reviews/synthesis.json')
+        synthesis['findings'][0].update(severity='High', blocking=True)
+        synthesis['findings'][1].update(severity='Low', blocking=False)
+        atomic_json(self.path / 'reviews/synthesis.json', synthesis)
+
+        body = 'Check these two cases.\n\nModel assessment: F2: Low · non-blocking; F1: High · blocking'
+        view = dispatch(self.request())
+        self.assertEqual(view['comments'][0]['body'], body)
+        self.assertEqual(view['comments'][1]['body'], 'Already staged.')
+        self.change('stage', comment='p1')
+        github, posts = self.fake_github()
+        with patch.object(publication, 'repository_operation'), patch.object(publication, 'gh', side_effect=github):
+            preview = dispatch(self.request('prepare'))
+            self.assertEqual(preview['review']['comments'][0]['publication_body'], body)
+            published = dispatch(self.request('publish', confirmation=preview['confirmation']))
+        self.assertTrue(published['complete'])
+        self.assertEqual(posts[0][1]['comments'][0]['body'].split('\n\n<!--')[0], body)
 
     def test_legacy_severity_is_read_only_metadata_even_for_edited_staged_and_published_comments(self):
         synthesis_file = self.path / "reviews/synthesis.json"
@@ -524,7 +552,7 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(old_view["comments"][0]["body"], "Hours of human work")
         self.session = Session({"session": str(self.path)})
         current = dispatch(self.request())
-        self.assertEqual(current["comments"][0]["body"], "Comment 1")
+        self.assertEqual(current["comments"][0]["body"], default_finding_body(1))
         result = self.change("recover", source_generation=old, source_comment="p1")
         recovered = result["review"]["comments"][-1]
         self.assertEqual(recovered["body"], "Hours of human work")
@@ -558,7 +586,7 @@ class ApiTest(unittest.TestCase):
         self.assertNotEqual(current["generation"], old_generation)
         self.assertEqual(current["snapshot"]["head"], manifest["snapshot"]["head"])
         self.assertEqual([c["id"] for c in current["comments"]], ["p1"])
-        self.assertEqual(current["comments"][0]["body"], "Latest analysis wording")
+        self.assertEqual(current["comments"][0]["body"], "Latest analysis wording\n\nModel assessment: F1: Unrated · non-blocking")
         old = dispatch(self.request())
         self.assertEqual(len(old["comments"]), 2)
         self.assertEqual(old["comments"][0]["body"], "Old saved wording")
@@ -691,7 +719,7 @@ with locked(session.pr_lock):
             result = dispatch(self.request("refresh"))
         c = result["review"]["comments"][0]
         self.assertEqual(c["placement"], {"kind": "review"})
-        self.assertEqual(c["body"], "Comment 1")
+        self.assertEqual(c["body"], default_finding_body(1))
         self.assertEqual(c["status"], "unstaged")
         self.assertTrue(c["needs_attention"])
 

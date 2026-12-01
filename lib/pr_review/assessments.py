@@ -1,4 +1,4 @@
-"""Model assessments for display; legacy recovery never rewrites saved drafts."""
+"""Finding assessments for toolkit display and editable review comments."""
 import re
 
 
@@ -89,3 +89,23 @@ def comment_assessment(comment, findings):
     return {"severity": min(levels, key=SEVERITIES.index) if levels else None,
             "severity_incomplete": any(entry["severity"] is None for entry in entries),
             "finding_assessments": entries}
+
+
+def add_draft_assessments(comments, synthesis):
+    """Seed editable finding wording from the same assessments shown in the toolkit."""
+    findings = finding_assessments(synthesis)
+    for comment in comments:
+        if (comment['status'] not in ('unstaged', 'suppressed') or not comment.get('finding_ids')
+                or comment.get('human_edited') or comment.get('versions') or comment.get('suggestion')
+                or comment.get('partial_coverage') or not comment['body'].strip()):
+            continue
+        labels = []
+        for entry in comment_assessment(comment, findings)['finding_assessments']:
+            label = f"{entry['id']}: {entry['severity'] or 'Unrated'}"
+            if entry['blocking'] is not None:
+                label += ' · blocking' if entry['blocking'] else ' · non-blocking'
+            labels.append(label)
+        footer = 'Model assessment: ' + '; '.join(labels)
+        body = comment['body'].rstrip('\r\n')
+        if body.rsplit('\n\n', 1)[-1] != footer:
+            comment['body'] = body + '\n\n' + footer

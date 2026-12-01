@@ -83,6 +83,7 @@ class GitLabPublicationTest(unittest.TestCase):
         return publication.publish(self.session, self.state, {'confirmation': preview['confirmation']})
 
     def test_native_batch_preserves_markdown_and_has_receipts_for_each_comment(self):
+        self.state['comments'][1]['body'] = self.session.load()['comments'][1]['body']
         self.state['comments'][0].update(placement={'kind': 'review'}, body='**Finding** @reviewer\r\n/close\n```sh\n/close\n```\n')
         before = self.state['comments'][0]['body']
         preview = self.prepare()
@@ -92,6 +93,7 @@ class GitLabPublicationTest(unittest.TestCase):
         self.assertTrue(result['complete'])
         self.assertTrue(self.posts[0][0].endswith('/notes'))
         self.assertTrue(self.posts[1][0].endswith('/discussions'))
+        self.assertEqual(self.posts[1][1]['body'].split('\n\n<!--')[0], test_api.default_finding_body(2))
         self.assertTrue(all(c['status'] == 'published' and c['receipt']['html_url'].startswith(self.url + '#note_') for c in self.state['comments']))
 
     def test_prepared_preview_projects_frozen_payloads_and_only_omits_exact_suffix(self):

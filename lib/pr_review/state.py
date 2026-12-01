@@ -4,7 +4,7 @@ from pathlib import Path
 
 from .common import ApiError, artifact_path, atomic_json, digest, git, now, read_json, state_root
 from .context import GitContext, parse_hunks
-from .assessments import comment_assessment, finding_assessments
+from .assessments import add_draft_assessments, comment_assessment, finding_assessments
 from . import workflow
 from .receipts import import_legacy
 
@@ -150,6 +150,11 @@ class Session:
             if not state.get("verdict_requested") and not state.get("verdict_submitted"):
                 state["verdict"] = "COMMENT"
             state["documents"] = self.documents(read_json(self.path / "publication/contributions.json", {}))
+            if (not state.get('assessment_footers_initialized') and not state.get('prepared') and not state.get('batches')
+                    and self.manifest.get('analysis_kind') != 'followup'
+                    and self.path == self.current):
+                add_draft_assessments(state['comments'], read_json(self.path / 'reviews/synthesis.json', {}))
+                state['assessment_footers_initialized'] = True
             return state
         followup = self.manifest.get("analysis_kind") == "followup"
         ledger = {} if followup else read_json(self.path / "publication/contributions.json", {})
@@ -189,7 +194,8 @@ class Session:
                              "partial_coverage": any(i in covered for i in ids) and not all_posted,
                              "human_edited": body != generated_body, "versions": [], "receipt": None})
         recommendation = synthesis.get("recommendation") if self.manifest.get("analysis_kind") == "followup" else synthesis.get("recommendation", "COMMENT")
-        return {"format_version": 1, "generation": self.id, "sequence": 0,
+        add_draft_assessments(comments, synthesis)
+        return {"format_version": 1, "assessment_footers_initialized": True, "generation": self.id, "sequence": 0,
                 "mutation_tracking": bool(self.manifest.get('draft_mutations_tracked')),
                 "created_at": now_from_manifest(self.manifest), "comments": comments,
                 "verdict": "COMMENT",

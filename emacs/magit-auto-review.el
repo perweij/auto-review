@@ -411,10 +411,10 @@ A different automatic operation makes the saved log current again.")
                 (if (magit-auto-review--attention-reasons comment) "  [needs attention]" ""))
          'face 'magit-auto-review-finding))
       (when-let ((assessments (alist-get 'finding_assessments comment)))
-        (insert (propertize
-                 (concat "Model assessment: "
-                         (mapconcat #'magit-auto-review--assessment-label assessments "; ") "\n")
-                 'face 'shadow)))
+        (let ((label (concat "Model assessment: "
+                             (mapconcat #'magit-auto-review--assessment-label assessments "; "))))
+          (unless (string-suffix-p (concat "\n\n" label) (string-trim-right (alist-get 'body comment)))
+            (insert (propertize (concat label "\n") 'face 'shadow)))))
       (when (and (alist-get 'finding_ids comment)
                  (magit-auto-review--supports-p "finding-elaboration"))
         (insert (propertize "E asks the review model to explain this finding.\n" 'face 'shadow)))

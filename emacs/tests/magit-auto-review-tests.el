@@ -957,7 +957,8 @@
                   (should (equal text (buffer-string))))
                 (execute-kbd-macro key)
                 (should (equal magit-auto-review--session (alist-get 'session fixture)))
-                (should (equal (alist-get 'body (magit-auto-review--comment "p1")) "Comment 1"))
+                (should (equal (alist-get 'body (magit-auto-review--comment "p1"))
+                           "Comment 1\n\nModel assessment: F1: Unrated · non-blocking"))
                 (should magit-auto-review--generation)
                 (should-not magit-auto-review--new-ready)))))
       (delete-directory (alist-get 'root fixture) t))))
@@ -985,7 +986,8 @@
                       magit-auto-review--new-ready t)
                 (execute-kbd-macro key)
                 (should (equal magit-auto-review--session (alist-get 'session fixture)))
-                (should (equal (alist-get 'body (magit-auto-review--comment "p1")) "Comment 1"))
+                (should (equal (alist-get 'body (magit-auto-review--comment "p1"))
+                           "Comment 1\n\nModel assessment: F1: Unrated · non-blocking"))
                 (should-not magit-auto-review--new-ready)))))
       (delete-directory (alist-get 'root fixture) t))))
 
@@ -1197,7 +1199,8 @@
                 (should (equal (alist-get 'status comment) "unstaged"))
                 (should (equal (alist-get 'key (alist-get 'placement comment)) "thread:T1"))
                 (should-not (member "Comment text is empty." (alist-get 'blockers comment)))))
-            (should (equal (alist-get 'body (magit-auto-review--comment "p1")) "Comment 1")))
+            (should (equal (alist-get 'body (magit-auto-review--comment "p1"))
+                           "Comment 1\n\nModel assessment: F1: Unrated · non-blocking")))
         (dolist (buffer (list conversations drafts))
           (when (buffer-live-p buffer)
             (with-current-buffer buffer
@@ -1281,6 +1284,20 @@
    (should (looking-at "Medium · source.txt: Finding 1"))
    (should (oref (magit-current-section) hidden))
    (should (equal (alist-get 'body (magit-auto-review--comment "p1")) "Body 1"))))
+
+(ert-deftest auto-review/assessment-in-draft-is-shown-once-and-editable ()
+  (auto-review-test-buffer
+   (let* ((comment (magit-auto-review--comment "p1"))
+          (label "Model assessment: F1: High · blocking")
+          (body (concat "Finding text.\n\n" label)))
+     (setf (alist-get 'body comment) body
+           (alist-get 'finding_assessments comment) '(((id . "F1") (severity . "High") (blocking . t))))
+     (magit-auto-review--render)
+     (should (= (how-many (regexp-quote label) (point-min) (point-max)) 1))
+     (auto-review-test-goto "p1")
+     (magit-auto-review-edit)
+     (should (equal (buffer-substring-no-properties (plist-get magit-auto-review--editor :start)
+                                                   (plist-get magit-auto-review--editor :end)) body)))))
 
 (ert-deftest auto-review/partial-assessments-and-unrated-comments-are-explicit ()
   (auto-review-test-buffer

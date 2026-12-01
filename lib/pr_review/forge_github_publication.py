@@ -223,4 +223,8 @@ def render_comment(comment):
     suggestion = comment.get('suggestion')
     if not suggestion:
         return comment['body']
-    return comment['body'] + '\n\n```suggestion\n' + suggestion['replacement'] + '```\n'
+    block = '```suggestion\n' + suggestion['replacement'] + '```'
+    prose, separator, last = comment['body'].rstrip('\n').rpartition('\n\n')
+    if separator and comment.get('finding_ids') and last.startswith('Model assessment: ') and '\n' not in last:
+        return prose + '\n\n' + block + comment['body'][len(prose):]
+    return comment['body'] + '\n\n' + block + '\n'

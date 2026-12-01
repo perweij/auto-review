@@ -423,7 +423,9 @@ its body. Models never resolve or reopen threads. The Emacs Conversations view
 supports explicit reviewer resolution and reopening. Outdated is not the same as
 resolved.
 
-`p` shows the exact staged text and destinations. Only a final `yes` publishes.
+Finding comments end with an editable model assessment, for example
+`Model assessment: F1: High · blocking`. Grouped comments list each finding's
+rating. `p` shows the exact staged text and destinations. Only a final `yes` publishes.
 Replies alone create no redundant summary. An otherwise empty review requires an
 explicit verdict choice; model recommendations never select one automatically.
 Approval previews disclose retained blocking findings. Self-authored PRs permit

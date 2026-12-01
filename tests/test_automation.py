@@ -381,7 +381,7 @@ class AutomationTest(unittest.TestCase):
     def test_automatic_duplicates_and_empty_findings_are_noops(self):
         self.generated_duplicates('p1', 'p2')
         comments = self.session.load()['comments']
-        self.assertEqual([c['body'] for c in comments], ['Comment 1', 'Comment 2'])
+        self.assertEqual([c['body'] for c in comments], [test_api.default_finding_body(1), test_api.default_finding_body(2)])
         self.assertTrue(all(c['status'] == 'suppressed' and not c['human_edited'] for c in comments))
         result, posts = self.publish()
         self.assertEqual(result['outcome'], 'noop')
@@ -399,7 +399,7 @@ class AutomationTest(unittest.TestCase):
         self.assertEqual(result['exit_code'], 0)
         self.assertEqual(len(posts), 1)
         self.assertEqual(len(posts[0][1]['comments']), 1)
-        self.assertEqual(posts[0][1]['comments'][0]['body'].split('\n\n<!--')[0], 'Comment 2')
+        self.assertEqual(posts[0][1]['comments'][0]['body'].split('\n\n<!--')[0], test_api.default_finding_body(2))
         duplicate, published = self.session.load()['comments']
         self.assertEqual(duplicate['status'], 'suppressed')
         self.assertFalse(duplicate['human_edited'])
@@ -595,7 +595,7 @@ class AutomationTest(unittest.TestCase):
         atomic_json(self.f.path / 'publication/contributions.json', {'proposals': [
             {'id': 'p1', 'basis': {'finding_ids': ['F1'], 'body_md': 'Retained finding'},
              'body_md': 'Retained finding', 'classification': 'NEW'}]})
-        self.assertEqual(session.load()['comments'][0]['body'], 'Retained finding')
+        self.assertEqual(session.load()['comments'][0]['body'], 'Retained finding\n\nModel assessment: F1: Unrated · non-blocking')
 
     def test_stale_generation_and_manual_replacement_guard(self):
         self.saved()

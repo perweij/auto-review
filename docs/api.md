@@ -92,9 +92,11 @@ Each comment view includes `severity` (Critical/High/Medium/Low or null),
 missing ratings. Human comments without finding IDs have null severity.
 Structured synthesis ratings take precedence; legacy fallback recognizes explicit
 ID/level headings, Severity labels under finding headings, and ID/Severity tables.
-Missing or conflicting legacy ratings remain null. These view fields are derived
-from the saved synthesis and are outside the draft revision: no migration rewrites
-drafts, bodies, placements, staging, history, receipts, or publication confirmation.
+Missing or conflicting legacy ratings remain null. The toolkit also includes
+each finding's ID, severity and blocking status in an editable final paragraph
+of the generated comment body. The paragraph is part of the ordinary draft
+revision. Earlier untouched, unstaged finding drafts can acquire the paragraph
+when opened before publication has been prepared.
 
 The `revision` covers saved draft state. Normal legacy reads are virtual imports:
 they do not rewrite files, call models, check credentials, or contact GitHub.
