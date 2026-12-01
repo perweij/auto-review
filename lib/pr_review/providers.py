@@ -165,6 +165,18 @@ def adaptation_command(settings, *, text_only=False):
             "--mcp-config", '{"mcpServers":{}}', "--no-session-persistence", "--output-format", "json"]
 
 
+def text_schema_command(choice, directory, schema, runtime):
+    """Request structured text from an ephemeral model using the saved schema."""
+    args = adaptation_command({'processing': choice}, text_only=True)
+    if choice['provider'] == 'codex':
+        args[-1:-1] = ['--output-schema', str(directory / 'schema.json'), '-o', str(directory / 'result.json')]
+    else:
+        args += ['--json-schema', json.dumps(schema)]
+        if runtime.budget:
+            args += ['--max-budget-usd', runtime.budget]
+    return args
+
+
 def reported_execution_failure(text):
     """Conservatively reject a report of a known sandbox launch failure.
 

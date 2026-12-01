@@ -5,7 +5,7 @@ from pathlib import Path
 
 from .common import ApiError, atomic_json, read_json, digest
 from .storage import atomic_bytes
-from . import session_trace
+from . import session_trace, usage
 
 
 def category(role):
@@ -19,7 +19,7 @@ def category(role):
         return 'Task checks'
     if role == 'verification':
         return 'Verification'
-    if role in ('implementation', 'fix'):
+    if role in ('implementation', 'fix', 'fix/report-correction'):
         return 'Implementation'
     if role in ('acceptance', 'adjudication') or 'synthesis' in role:
         return 'Synthesis'
@@ -190,7 +190,7 @@ def generate(directory):
         raise ValueError('Reports support only new issue sessions created with version-2 tracing. Existing workflows can still resume normally.')
     trace = session_trace.validate(read_json(root / 'execution-trace.json'), state['id'])
     ledger = read_json(root / 'usage/ledger.json', {})
-    calls = ledger.get('calls', {})
+    calls = usage.recorded_calls(ledger)
     data = report_data(trace, calls, outcome=state.get('phase', 'unknown'))
     return write_report(root / 'reports', data)
 

@@ -365,9 +365,11 @@ class TransportTest(unittest.TestCase):
 
     def test_exact_codex_session_is_saved_and_reused(self):
         self.batch['settings']['fix']['provider'] = 'codex'
-        with patch('pr_review.issue_harness.run', side_effect=self.transport):
+        with patch('pr_review.issue_harness.run', side_effect=self.transport) as run:
             self.invoke()
             self.invoke()
+        metadata = [call.kwargs['usage_call'] for call in run.call_args_list]
+        self.assertEqual([(True, False), (True, True)], [(m['persistent_fixer'], m['resumed']) for m in metadata])
         self.assertNotIn('resume', self.commands[0])
         self.assertEqual(['codex', 'exec', 'resume'], self.commands[1][:3])
         self.assertEqual([self.identity, '-'], self.commands[1][-2:])

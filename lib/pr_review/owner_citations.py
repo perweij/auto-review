@@ -1,5 +1,4 @@
 """Correct feedback citations in a rejected Owner synthesis on its verified candidate."""
-import json
 from pathlib import Path
 import tempfile
 
@@ -24,13 +23,7 @@ def request_quotes(run, directory, requests):
               b'Use the supplied text only. Do not use tools or run verification.\n' + json_bytes(requests))
     atomic_bytes(directory / 'prompt.txt', prompt)
     choice = run.settings['processing']
-    args = providers.adaptation_command(run.settings, text_only=True)
-    if choice['provider'] == 'codex':
-        args[-1:-1] = ['--output-schema', str(directory / 'schema.json'), '-o', str(directory / 'result.json')]
-    else:
-        args += ['--json-schema', json.dumps(schema)]
-        if run.runtime.budget:
-            args += ['--max-budget-usd', run.runtime.budget]
+    args = providers.text_schema_command(choice, directory, schema, run.runtime)
     label = ', '.join(requests)
     emit('progress', message='Checking feedback citations for ' + label + ' against the original comments.')
     review_workspace.verify_live(run, 'before', location=directory)

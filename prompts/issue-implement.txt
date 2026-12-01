@@ -24,7 +24,10 @@ for genuinely unsettled externally observable product choices, explaining option
 Internal design, test selection and repair decisions are yours.
 
 Return ready only for a complete tested candidate. Report actual checks and
-limitations honestly. working means you hit a turn boundary and need continuation,
+limitations honestly. Put observations, nonblocking limitations and handoff notes
+in summary. findings lists outstanding implementation blockers and questions lists
+unresolved product choices. Both arrays must be empty when status is ready.
+working means you hit a turn boundary and need continuation,
 not that you want the coordinator to inspect an unfinished implementation.
 blocked_external requires a concrete external obstacle you cannot resolve locally.
 

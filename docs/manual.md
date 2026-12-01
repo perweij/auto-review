@@ -1380,6 +1380,11 @@ specification, as described below. It resumes the exact
 implementation session when more work is needed; it never selects a global “last”
 session. Interactive Owner keeps its existing task workflow and focused policy.
 
+If an otherwise usable completion report says `ready` and also lists findings or
+questions, a text-only call classifies each entry from the saved report. The
+controller keeps the original candidate, checks, command records and logs.
+Outstanding blockers return to implementation and product questions can pause the run.
+
 When the harness reports a complete candidate, the shared review engine assesses the
 whole approved scope and the source tree: one or two independent reviewers, then a
 synthesis that challenges and consolidates their findings. Blocking findings go back
@@ -1503,7 +1508,10 @@ Different model/effort settings appear on separate rows. Live probes, retries an
 failed model calls count; reused results do not. Reported tokens include cached
 input once. Claude session-cumulative and delegated usage are accounted for without
 adding restored history again; unavailable or interrupted counters remain marked.
-Older jobs report only usage measured after tracking starts.
+For persistent Codex implementation sessions, each resumed call contributes the
+increase over the preceding session counter. Reporting also applies this rule to
+older `fix-issue` ledgers with recorded session counters. Older jobs report only
+usage measured after tracking starts.
 
 Reporting reads Codex account meters and Claude Code's structured `/usage` report.
 The quota guards above retain their existing Codex/runtime-fallback behavior;

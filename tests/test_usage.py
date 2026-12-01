@@ -162,6 +162,36 @@ class UsageTest(unittest.TestCase):
         self.assertEqual(role['usage']['input_tokens'], 225)
         self.assertEqual(role['usage']['cached_input_tokens'], 60)
 
+    def test_legacy_issue_totals_and_first_resume_after_upgrade(self):
+        totals = [3962152, 4828912, 9663788]
+        with usage.operation(self.root, legacy=False):
+            for i, total in enumerate(totals):
+                self.call(codex(incoming=total - 10), resumed=i > 0)
+        path = self.root / 'usage/ledger.json'
+        data = read_json(path)
+        for call in data['calls'].values():
+            del call['persistent_fixer']  # Metadata from pre-upgrade issue harnesses.
+        write_json(path, data)
+        before = path.read_bytes()
+        role = self.report()['roles'][0]
+        self.assertEqual((3, 9663788), (role['calls'], role['usage']['total_tokens']))
+        projected = usage.recorded_calls(data)
+        self.assertEqual([866760, 3962152, 4834876], sorted(c['usage']['total_tokens'] for c in projected.values()))
+        self.assertEqual(before, path.read_bytes())
+        with usage.operation(self.root):
+            self.call(codex(incoming=totals[-1] + 90), resumed=True, persistent_fixer=True)
+        self.assertEqual(totals[-1] + 100, self.report()['roles'][0]['usage']['total_tokens'])
+
+    def test_resumed_issue_without_session_identity_does_not_count_restored_history(self):
+        with usage.operation(self.root):
+            self.call(codex()[1:], resumed=True, persistent_fixer=True)
+        self.assertIsNone(self.report()['roles'][0]['usage'])
+        data = read_json(self.root / 'usage/ledger.json')
+        record = next(iter(data['calls'].values()))
+        del record['persistent_fixer']
+        record['usage'] = usage.tokens(codex()[-1]['usage'])
+        self.assertIsNone(usage.recorded_calls(data)[record['id']]['usage'])
+
     def test_persistent_codex_missing_baseline_excludes_prior_history(self):
         with usage.operation(self.root):
             self.call(codex(), resumed=True, persistent_fixer=True)

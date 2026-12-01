@@ -35,6 +35,7 @@ class IssueEvidenceTest(ScriptedProviders, unittest.TestCase):
                                              'synthesis': dict(self.SYNTHESIS), 'synthesis_tests': 'focused'}
         self.session.save(state)
         self.implementation_calls = 0
+        self.findings = []
         self.verdict(summary='Implementation execution records show make check-backend passed')
         patcher = patch('pr_review.issue_harness.invoke', new=REAL_INVOKE)
         patcher.start()
@@ -52,7 +53,7 @@ class IssueEvidenceTest(ScriptedProviders, unittest.TestCase):
         (scratch / 'suite.log').write_text('Ran 415 tests\nOK\n')
         tree = owner_git.checkpoint(self.session, self.session.load(), 'fixture execution')['tree']
         report = {'status': 'ready', 'summary': 'Candidate complete', 'checks': ['aggregate passed'],
-                  'findings': [], 'questions': [], 'test_evidence': [declaration(cwd=str(cwd), tested_tree=tree, tool_id='cmd-1')]}
+                  'findings': self.findings, 'questions': [], 'test_evidence': [declaration(cwd=str(cwd), tested_tree=tree, tool_id='cmd-1')]}
         events = [
             {'type': 'thread.started', 'thread_id': 'fixed-thread'},
             {'type': 'item.started', 'item': {'type': 'command_execution', 'id': 'cmd-1', 'command': 'make check-backend',
@@ -103,6 +104,55 @@ class IssueEvidenceTest(ScriptedProviders, unittest.TestCase):
         self.assertNotIn('Ran 415 tests', prompt)
         self.assertIn('category', read_json(self.workspace() / 'prompts/synthesis.schema.json')
                       ['properties']['verification_blockers']['items']['required'])
+
+    def correction_transport(self, argv, **kwargs):
+        self.assertIn('--ephemeral', argv)
+        self.assertIn('shell_tool', argv)
+        self.assertNotIn('resume', argv)
+        self.assertNotEqual(Path(self.session.load()['worktree']), kwargs['cwd'])
+        self.assertEqual('fix/report-correction', kwargs['usage_call']['role'])
+        self.assertIn(self.findings[0].encode(), kwargs['input_bytes'])
+        self.assertNotIn(b'suite.log', kwargs['input_bytes'])
+        write_json(kwargs['cwd'] / 'result.json', {'status': 'ready', 'labels': {'findings.0': 'observation'}})
+        return SimpleNamespace(returncode=0, events=[{'type': 'turn.completed'}])
+
+    def test_observation_in_ready_report_keeps_original_execution_evidence(self):
+        self.findings = ['Live service was unavailable.']
+        with patch('pr_review.issue_report.run', side_effect=self.correction_transport) as correction:
+            self.start()
+        self.assertEqual(1, self.implementation_calls)
+        correction.assert_called_once()
+        batch = self.last()
+        self.assertEqual('ready', batch['status'])
+        attempt = batch['attempts'][0]
+        self.assertIn(self.findings[0], attempt['result']['summary'])
+        directory = Path(attempt['path'])
+        original = read_json(next(directory.glob('report-correction-*/original-report.json')))
+        self.assertEqual(self.findings, original['findings'])
+        bundle = evidence.verify(attempt['test_evidence_bundle'])
+        self.assertEqual(original['test_evidence'], bundle['declarations'])
+        self.assertEqual(batch['harness_candidate_tree'], bundle['controller']['after']['tree'])
+        self.assertEqual(('make check-backend', 0), (bundle['commands'][0]['command'], bundle['commands'][0]['exit_code']))
+        self.assertEqual('Ran 415 tests\nOK\n', (directory / 'test-evidence' / bundle['logs'][0]['path']).read_text())
+        self.assertEqual(1, self.counts()['synthesis'])
+
+    def test_incomplete_classification_resumes_only_correction_and_preserves_a_real_question(self):
+        self.findings = ['Which retention period does the product require?']
+        def classify(labels):
+            def transport(argv, **kwargs):
+                write_json(kwargs['cwd'] / 'result.json', {'status': 'needs_input', 'labels': labels})
+                return SimpleNamespace(returncode=0, events=[{'type': 'turn.completed'}])
+            return transport
+        with patch('pr_review.issue_report.run', side_effect=classify({})), self.assertRaisesRegex(ApiError, 'classify'):
+            self.start()
+        batch = self.last()
+        self.assertIn('pending_report', batch['attempts'][0])
+        with patch('pr_review.issue_report.run', side_effect=classify({'findings.0': 'question'})):
+            self.start(batch=batch['id'])
+        batch = self.last()
+        self.assertEqual(('paused', self.findings), (batch['status'], batch['harness_questions']))
+        self.assertNotIn('pending_report', batch['attempts'][0])
+        self.assertEqual(1, self.implementation_calls)
 
     def test_result_saved_before_capture_resumes_without_implementation(self):
         with patch.object(evidence, 'capture', side_effect=OSError('capture crash')), self.assertRaises(OSError):

@@ -65,6 +65,36 @@ def _delta(after, before):
     return {key: value - before.get(key, 0) for key, value in after.items()}
 
 
+def _legacy_issue_counters(data):
+    """Project old fix-issue Codex session totals as call deltas without rewriting saved observations."""
+    legacy = [c for c in data.get('calls', {}).values()
+              if c.get('provider') == 'codex' and c.get('role') == 'fix'
+              and 'resumed' in c and 'persistent_fixer' not in c]
+    calls = dict(data.get('calls', {}))
+    baselines = {}
+    # Ledger timestamps have one-second resolution. Within a second, the
+    # fresh call precedes resumes and cumulative totals increase in order.
+    def order(call):
+        return call['started_at'], call['resumed'], (call.get('usage') or {}).get('total_tokens', 0)
+    for call in sorted(legacy, key=order):
+        if not call.get('session_id'):
+            if call['resumed']:
+                calls[call['id']] = dict(call, usage=None, coverage='partial')
+            continue
+        key = 'codex:' + call['session_id']
+        total = call.get('usage')
+        previous = baselines.get(key)
+        if call['resumed'] and total:
+            increment = _delta(total, previous) if previous else None
+            calls[call['id']] = dict(call, usage=increment, coverage=call['coverage'] if increment else 'partial')
+        baselines[key] = total
+    return calls, baselines
+
+
+def recorded_calls(data):
+    return _legacy_issue_counters(data)[0]
+
+
 def choice(role, configuration):
     return dict(role=role, **{key: configuration[key] for key in ('provider', 'model', 'effort')})
 
@@ -203,11 +233,16 @@ class Call:
                 else:
                     self.suspicious_turns.discard(key)
                 unknown_delta = False
-                if self.record.get('persistent_fixer') and value and self.record['session_id']:
+                if self.record.get('persistent_fixer') and self.record.get('resumed') and not self.record['session_id']:
+                    value, unknown_delta = None, True
+                elif self.record.get('persistent_fixer') and value and self.record['session_id']:
                     session_key = 'codex:' + self.record['session_id']
                     session = (session_key, value)
                     if self.record.get('resumed'):
-                        prior = self.baselines.get(session_key)
+                        if session_key not in self.baselines:
+                            _, historical = _legacy_issue_counters(self.ledger.data)
+                            self.baselines[session_key] = historical.get(session_key)
+                        prior = self.baselines[session_key]
                         value = _delta(value, prior) if prior else None
                         unknown_delta = value is None
                 self.turns[key] = value
@@ -390,7 +425,7 @@ def _meter_changes(before, after):
 
 
 def report(data):
-    calls = [c for c in data.get('calls', {}).values()
+    calls = [c for c in recorded_calls(data).values()
              if c.get('status') not in ('not_launched', 'pending') and not c.get('launch_unknown')]
     unknown_launches = sum(bool(c.get('launch_unknown')) for c in data.get('calls', {}).values())
     roles, pools, segments = {}, {}, {}

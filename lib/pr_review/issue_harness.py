@@ -12,7 +12,7 @@ from pathlib import Path
 
 from .forge_context import owner_change
 
-from . import fixer_sessions, usage
+from . import fixer_sessions, issue_report, usage
 from .common import ApiError, digest, now
 from .events import emit
 from . import acceptance, specification as canonical, owner_git, owner_providers, owner_commit_plan, owner_auto_commit, test_evidence, review_history, issue_verification
@@ -65,6 +65,23 @@ def finish_capture(session, state, record):
     session.save(state)
 
 
+def finish_report_correction(session, state, batch, record):
+    """Keep the original turn, command stream and scratch logs bound to its candidate."""
+    from . import session_trace
+    session_trace.decision('format_correction', summary=record['report_error'], key=record['path'])
+    value = validate_evidence(issue_report.correct(record, SCHEMA['properties']['status']))
+    if owner_git.checkpoint(session, state, 'after report correction')['tree'] != record['after']['tree']:
+        raise ApiError('worktree_changed', 'Candidate changed during completion report correction.')
+    if owner_git.admin(session, state, batch.get('git_admin')) != record['git_admin_after']:
+        batch['integrity_failure'] = record['path']
+        raise ApiError('integrity_failed', 'Protected Git state changed during completion report correction.')
+    handoff(session, state, batch)
+    record.update(status='capturing', result=value, capture_status='pending')
+    del record['pending_report']
+    record.pop('error', None)
+    session.save(state)
+
+
 def recover_capture(session, state, batch):
     """Finish pending completed turns before the execute loop can launch a model."""
     recovered = None
@@ -72,6 +89,19 @@ def recover_capture(session, state, batch):
         if record.get('kind') != 'issue_harness' or record.get('test_evidence_version') != test_evidence.VERSION:
             continue
         pending = not record.get('implementation_consumed')
+        if 'pending_report' in record:
+            if (record['after']['tree'] != batch['checkpoint']['tree'] or batch.get('discussion_stale')
+                    or batch.get('git_admin') and record['git_admin_after'] != batch['git_admin']):
+                record['candidate_recovery'] = 'stale_candidate'
+                del record['pending_report']
+                session.save(state)
+                continue
+            from . import session_trace
+            with session_trace.stage('fix/report-correction', choice=record['choice'], key=record['path']) as handle:
+                finish_report_correction(session, state, batch, record)
+                identity = session_trace.complete(handle, record['result'])
+                if identity:
+                    batch['trace_candidate'] = identity
         finish_capture(session, state, record)
         if pending and record.get('status') == 'complete':
             if record.get('after', {}).get('tree') != batch['checkpoint']['tree']:
@@ -94,7 +124,7 @@ def validate(value):
                    for k in ('checks', 'findings', 'questions'))):
         raise ApiError('invalid_result', 'Harness did not return a usable completion report.')
     if value['status'] == 'ready' and (value['findings'] or value['questions']):
-        raise ApiError('invalid_result', 'A ready candidate cannot contain blocking findings or questions.')
+        raise ApiError('invalid_result', 'A ready candidate cannot contain blocking findings or questions.', status_conflict=True)
     if value['status'] == 'needs_input' and not value['questions']:
         raise ApiError('invalid_result', 'A product question requires question text.')
     if value['status'] == 'changes_requested' and not value['findings']:
@@ -216,7 +246,8 @@ def _invoke(session, state, batch, specification, feedback):
         result = run(args, cwd=state['worktree'], env=env, input_bytes=prompt.encode(),
                      timeout=Runtime.environment().model_timeout, stdout_path=directory / 'events.jsonl',
                      stderr_path=directory / 'stderr.log', model_events=True, on_line=event_line,
-                     stage='issue-implementation', usage_call={**usage.choice('fix', choice), 'resumed': bool(conversation.get('started'))})
+                     stage='issue-implementation', usage_call={**usage.choice('fix', choice), 'persistent_fixer': True,
+                                                               'resumed': record['session_resumed']})
         after = owner_git.checkpoint(session, state, 'harness after')
         record['after'] = after
         batch['checkpoint'] = after
@@ -226,25 +257,33 @@ def _invoke(session, state, batch, specification, feedback):
         # The provider could write anywhere; the approved document must be what it was handed.
         handoff(session, state, batch)
         try:
-            value = validate_evidence(response(choice, result, directory))
+            value = response(choice, result, directory)
             if not conversation.get('session_id'):
                 raise ApiError('model_failed', 'Provider did not identify its implementation session; inspect the saved events.')
+            validate_evidence(value)
         except ApiError as exc:
-            if exc.code == 'invalid_result' or (exc.code == 'invalid_artifact' and isinstance(exc.__cause__, ValueError)) or (exc.code == 'model_failed' and
+            if exc.details.get('status_conflict'):
+                test_evidence.declarations(value.get('test_evidence'))
+                record.update(status='correcting_report', pending_report=value, report_error=str(exc),
+                              protected_state='unchanged', git_admin_after=admin, provider_completion='completed')
+                session.save(state)
+                finish_report_correction(session, state, batch, record)
+            elif exc.code == 'invalid_result' or (exc.code == 'invalid_artifact' and isinstance(exc.__cause__, ValueError)) or (exc.code == 'model_failed' and
                     str(exc) in ('Provider returned invalid structured output.', 'Provider returned no structured object.')):
                 raise ApiError('invalid_result', str(exc)) from exc
-            raise
-        # Save validated declarations and observed completion before capture. A
-        # crash from here resumes this turn rather than calling the provider.
-        record.update(status='capturing', result=value, provider_completion='completed',
-                      protected_state='unchanged', git_admin_after=admin, capture_status='pending')
-        session.save(state)
-        write_json(directory / 'result.json', value)
+            else:
+                raise
+        else:
+            record.update(status='capturing', result=value, provider_completion='completed',
+                          protected_state='unchanged', git_admin_after=admin, capture_status='pending')
+            session.save(state)
         finish_capture(session, state, record)
         conversation['started'] = True
-        return value
+        return record['result']
     except BaseException as exc:
-        record.update(status='capture_failed' if record.get('capture_status') == 'pending' else 'failed', error=str(exc))
+        record['error'] = str(exc)
+        if 'pending_report' not in record:
+            record['status'] = 'capture_failed' if record.get('capture_status') == 'pending' else 'failed'
         raise
     finally:
         if 'after' not in record:
@@ -275,7 +314,7 @@ def report(session, state, batch, specification, feedback):
     try:
         return invoke(session, state, batch, specification, feedback)
     except ApiError as exc:
-        if exc.code != 'invalid_result':
+        if exc.code != 'invalid_result' or any('pending_report' in a for a in batch['attempts']):
             raise
         from . import session_trace
         session_trace.decision('format_correction', summary=str(exc), key=str(len(batch.get('attempts', []))))
