@@ -170,6 +170,8 @@ def mutate(session, state, request, *, actor="manual"):
                     continue
                 comment["status"] = "staged"
             elif operation in ("unstage", "suppress", "restore"):
+                if operation == "suppress" and comment["status"] != "suppressed":
+                    comment["suppressed_by"] = actor
                 comment["status"] = "suppressed" if operation == "suppress" else "unstaged"
             elif operation == "edit":
                 body = require_text(request.get("body"), "body", empty=True)
@@ -218,6 +220,8 @@ def mutate(session, state, request, *, actor="manual"):
     for comment in state['comments']:
         if comment['id'] in changed:
             comment['mutation_actor'] = actor
+            if comment['status'] != 'suppressed':
+                comment.pop('suppressed_by', None)
     if actor == 'manual' and (changed or operation == 'verdict'):
         state['manual_intervention'] = True
     # A local change invalidates an earlier publication confirmation, without

@@ -1525,10 +1525,37 @@
    (magit-auto-review-suppress)
    (should (equal (alist-get 'status (magit-auto-review--comment "p1")) "suppressed"))
    (should (string-match-p "moved to Suppressed; r restores" magit-auto-review--notice))
+   (should (string-search "Suppression reason: Excluded manually." (buffer-string)))
    (auto-review-test-goto "p1")
    (call-interactively (key-binding "r"))
    (should (equal (alist-get 'status (magit-auto-review--comment "p1")) "unstaged"))
+   (should-not (string-search "Suppression reason:" (buffer-string)))
    (should (string-match-p "moved to Unstaged" magit-auto-review--notice))))
+
+(ert-deftest auto-review/suppressed-duplicate-explains-match-outside-the-draft ()
+  (auto-review-test-buffer
+   (let ((comment (magit-auto-review--comment "p1"))
+         (url "https://github.com/org/repo/pull/7#issuecomment-42"))
+     (setf (alist-get 'status comment) "suppressed"
+           (alist-get 'classification comment) "DUPLICATE"
+           (alist-get 'discussion magit-auto-review--review)
+           `((items . (((key . "comment:42") (url . ,url))))))
+     (nconc comment '((explanation . "Point 2 already explains the permission change.")
+                      (discussion_keys . ("comment:42" "thread:missing"))))
+     (magit-auto-review--render)
+     (auto-review-test-goto "p1")
+     (magit-section-show (magit-current-section))
+     (search-forward "Suppression reason: Duplicate of existing discussion. Point 2 already explains the permission change.")
+     (should-not (invisible-p (1- (point))))
+     (should-not (get-text-property (1- (point)) 'auto-review-body))
+     (search-forward "Matched discussion: comment:42")
+     (let (opened)
+       (cl-letf (((symbol-function 'browse-url) (lambda (target &rest _) (setq opened target))))
+         (button-activate (button-at (1- (point)))))
+       (should (equal opened url)))
+     (search-forward "Matched discussion: thread:missing")
+     (should-not (button-at (1- (point))))
+     (should (equal (alist-get 'body comment) "Body 1")))))
 
 (ert-deftest auto-review/new-comment-key-uses-the-code-line-under-point ()
   (save-window-excursion

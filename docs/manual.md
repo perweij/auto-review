@@ -401,6 +401,10 @@ structured location becomes an inline placement. Matches to an existing thread
 become replies. A finding without a usable location stays unplaced until you
 choose code, a thread, or an explicit overall assessment.
 
+Expand an item under **Suppressed** in Emacs to see why it was excluded. For
+duplicates, the toolkit shows the saved explanation and links to the matched
+discussion when a URL is available.
+
 | Terminal command | Action |
 | --- | --- |
 | `i ID` / `e ID` | Inspect full context / edit exact draft text |

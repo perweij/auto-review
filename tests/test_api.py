@@ -436,7 +436,9 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(result["skipped"][0]["id"], "p1")
         self.change("stage", comment="p1")
         self.change("suppress", comment="p1")
+        self.assertEqual(self.session.load()["comments"][0]["suppressed_by"], "manual")
         self.change("restore", comment="p1")
+        self.assertNotIn("suppressed_by", self.session.load()["comments"][0])
         self.assertEqual(self.session.load()["comments"][0]["status"], "unstaged")
 
     def test_new_comment_preview_validates_attachment_without_saving_any_draft(self):
