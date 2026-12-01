@@ -1545,7 +1545,9 @@ validator's expected output format halfway through execution.
 ### Explain a review finding
 
 Press `E` on a finding, or `C-c C-l` while editing, to request an explanation using
-the review's configured processing model. The command is also in the review and
+the review's configured processing model. Use `C-u E` (or `C-u C-c C-l` while
+editing) to enter a question for the model to answer in its first response.
+The command is also in the review and
 editing help menus. It explains the claim, evidence, uncertainty and intended
 action from saved review evidence and the reviewed snapshot. Missing evidence is
 identified; this is not a new investigation or automatic rewrite.

@@ -560,20 +560,25 @@
          (setq magit-auto-review--elaboration-turn (alist-get 'turn result))
          (goto-char start))))))
 
-(defun magit-auto-review-elaborate ()
-  "Explain the selected finding using the configured processing model."
-  (interactive)
+(defun magit-auto-review-elaborate (&optional ask)
+  "Explain the selected finding.  With prefix ASK, prompt for a specific question."
+  (interactive "P")
   (let* ((editor magit-auto-review--editor)
          (id (if editor (plist-get editor :id) (magit-auto-review--id)))
          (comment (magit-auto-review--comment id))
          (origin (point-marker))
          (body (if editor
                    (buffer-substring-no-properties (plist-get editor :start) (plist-get editor :end))
-                 (alist-get 'body comment))))
+                 (alist-get 'body comment)))
+         question)
     (unless (alist-get 'finding_ids comment)
       (user-error "Select a comment linked to review findings"))
+    (when ask
+      (setq question (read-string "Ask about this finding: " nil 'magit-auto-review--question-history))
+      (when (string-blank-p question) (user-error "Enter a question about the finding")))
     (magit-auto-review--start
-     (magit-auto-review--request "elaborate" `(comment . ,id) `(body . ,body))
+     (append (magit-auto-review--request "elaborate" `(comment . ,id) `(body . ,body))
+             (when ask `((question . ,question))))
      (lambda (result)
        (let ((buffer (generate-new-buffer "*Finding elaboration*"))
              (session magit-auto-review--session))
@@ -581,7 +586,8 @@
            (insert (format "Finding %s · %s\n" (string-join (alist-get 'finding_ids comment) ", ")
                            (or (alist-get 'title comment) id))
                    (if (alist-get 'conversation result) "a ask a follow-up · K cancel · q return to draft\n\n" "\n")
-                   "Draft wording used for this explanation:\n" body "\n\n" (alist-get 'body result))
+                   "Draft wording used for this explanation:\n" body "\n\n"
+                   (if question (concat "You: " question "\n\n") "") (alist-get 'body result))
            (goto-char (point-min))
            (special-mode)
            (magit-auto-review--copy-identity (marker-buffer origin))

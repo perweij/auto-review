@@ -1,5 +1,6 @@
 """Elaboration captures evidence without editing the saved review."""
 import copy
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -41,6 +42,24 @@ class ElaborationTest(unittest.TestCase):
             with self.assertRaises(ApiError):
                 elaboration.explain(self.session, {**self.request, 'revision': digest(self.state)})
             call.assert_not_called()
+
+    def test_initial_question_is_answered_directly_and_retained_for_followup(self):
+        question = 'Which observation would confirm this?'
+        with patch('pr_review.operations.processing_text', return_value={'body': 'Check the logs.'}) as call:
+            for invalid in ('  ', None, 1):
+                with self.assertRaises(ApiError):
+                    elaboration.explain(self.session, dict(self.request, question=invalid))
+            call.assert_not_called()
+            first = elaboration.explain(self.session, dict(self.request, question=question, body='Unsaved text'))
+            call.assert_called_once()
+            instructions, payload = call.call_args.args[2].split('\n', 1)
+            self.assertIn('Answer the supplied question', instructions)
+            self.assertEqual(json.loads(payload)['question'], question)
+            self.assertEqual(json.loads(payload)['evidence']['captured_wording'], 'Unsaved text')
+            elaboration.explain(self.session, dict(self.request, conversation=first['conversation'],
+                                                   turn=first['turn'], question='Which logs?'))
+            followup = json.loads(call.call_args.args[2].split('\n', 1)[1])
+            self.assertEqual((followup['initial_question'], followup['explanation']), (question, 'Check the logs.'))
 
     def test_failure_preserves_saved_state(self):
         before = copy.deepcopy(self.state)

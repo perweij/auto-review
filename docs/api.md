@@ -1132,7 +1132,9 @@ allowance. `case_contract_version: 1` identifies tasks with established case evi
 ### Finding elaboration
 
 `elaborate` accepts `session`, `generation`, `revision`, `comment`, and optional
-`body` containing captured unsaved wording. It returns Markdown in `body`, the
+`body` containing captured unsaved wording. An optional nonempty `question`
+focuses the first response and is retained for follow-up questions.
+It returns Markdown in `body`, the
 source generation/comment/revision, `captured_wording`, `snapshot`, and `usage`.
 It supports saved historical generations, checks the supplied draft revision,
 and never modifies draft or publication state. The explicit processing-model call

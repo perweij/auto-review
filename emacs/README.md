@@ -82,7 +82,8 @@ Model CLI programs are required only for an explicit model operation.
 
 ## Discuss a finding
 
-Press `E` on a finding to explain it, or `C-c C-l` while editing its draft. The
+Press `E` on a finding to explain it, or `C-u E` to ask a specific question first.
+While editing its draft, use `C-c C-l` or `C-u C-c C-l` respectively. The
 explanation shows the exact wording sent to the model, including unsaved edits.
 In the explanation buffer, press `a`, enter a question, and press `RET`. The
 answer appears below the explanation. Press `a` again to continue with the
