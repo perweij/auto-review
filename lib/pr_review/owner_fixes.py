@@ -4,7 +4,7 @@ from datetime import datetime
 import re
 import uuid
 
-from . import owner_scope
+from . import owner_recovery, owner_scope
 from .forge_context import owner_change
 
 from . import usage, owner_reports, session_trace
@@ -12,7 +12,7 @@ from .common import ApiError, digest, now
 from .events import emit
 from .operations import operation
 from . import owner_format, acceptance, owner_git as workspace, owner_providers as models, owner_commit_plan, owner_auto_commit, owner_contracts, review_history
-from .owner_state import refresh, superseded_batches, active_feedback_keys, issue_settings, can_retry_final_recovery
+from .owner_state import refresh, superseded_batches, active_feedback_keys, issue_settings, can_retry_final_recovery, update_recovery_settings
 
 
 def validate_plan(value, items, *, recovery=None):
@@ -258,6 +258,8 @@ def disputed_expectation(report):
 def review_scope(batch, target, data):
     if not automatic(batch):
         return
+    if evidence := owner_recovery.review_evidence(target, batch['checkpoint']['tree']):
+        data['recovery_evidence'] = evidence
     # Reuse the scheduled independent check. No extra model call to inspect cost.
     last = next((a for a in reversed(batch.get('attempts', [])) if a['role'] == 'fix' and a.get('status') == 'complete'
                  and a.get('after', {}).get('tree') == batch['checkpoint']['tree']), {})
@@ -295,6 +297,10 @@ def reconcile_cases(batch, target, report, data):
         replacements = {c['id']: c['after'] for c in changes}
         target['verification_cases'] = [replacements.get(c['id'], c) for c in data['verification_cases']]
         target.pop('fixer_session', None)
+    if ep := target.pop('supervision', None):
+        ep['phase'] = 'superseded'
+        owner_recovery.decision(batch, ep, 'corrected_contract', 'Independent review corrected the retained cases.')
+        target.setdefault('previous_supervision', []).append(ep)
     emit('progress', message='Corrected generated expectations from original requirements. Independently '
                              'rechecking the same candidate: ' + ', '.join(c['id'] for c in changes))
     return True
@@ -302,6 +308,9 @@ def reconcile_cases(batch, target, report, data):
 
 def implementation_ready(session, state, batch, task):
     report = task["implementation"]
+    if task.get('supervision', {}).get('phase') == 'gate' and not any(o['status'] == 'clarify' for o in report['outcomes']):
+        # The controller checks the actual candidate, including a fix the implementer could not verify.
+        return True
     while automatic(batch) and (not report['complete'] or any(o['status'] == 'clarify' for o in report['outcomes'])):
         data = context(session, state, batch, task['items'], task['before']['tree'])
         data.update(task={k: task[k] for k in ('id', 'rationale', 'expected')},
@@ -309,7 +318,7 @@ def implementation_ready(session, state, batch, task):
         if disputed_expectation(report):
             # An independent checker decides whether the implementation or the generated case is wrong.
             return True
-        if not recovery_plan(session, state, batch, task, data, report):
+        if not recovery_plan(session, state, batch, task, data, report, implementation=True):
             break
         task['status'] = 'repairing'
         session.save(state)
@@ -336,6 +345,8 @@ def context(session, state, batch, keys, before):
     # Older saved tasks can contain an unbounded inventory of ignored files.
     for task in completed:
         task.pop('fixer_session', None)
+        for name in ('supervision', 'previous_supervision'):
+            task.pop(name, None)
         for field in ('before', 'after'):
             snapshot = task.get(field, {})
             if 'ignored' in snapshot:
@@ -424,6 +435,8 @@ def converging_repair(target, data, report, signature):
 
 
 def reset_recovery(target):
+    if old := target.pop('supervision', None):
+        target.setdefault('previous_supervision', []).append(old)
     target.pop('fixer_session', None)
     target.pop('recovery_stop', None)
     target.pop('converging_repairs', None)
@@ -467,7 +480,7 @@ def direct_review_repair(session, batch, task, data, report):
     return owner_scope.located_repair(session, tree, report.get('repair_basis'), report['blocking'], data)
 
 
-def recovery_plan(session, state, batch, target, data, report, *, independent=False):
+def recovery_plan(session, state, batch, target, data, report, *, independent=False, implementation=False):
     """Persist alternate approaches against the original contract across resume."""
     cases = sorted((r['id'], r['status']) for r in report.get('case_results', []))
     questions = [o for o in report['outcomes'] if o['status'] == 'clarify']
@@ -481,6 +494,10 @@ def recovery_plan(session, state, batch, target, data, report, *, independent=Fa
         if prior.get('review_directed'):
             data['review_directed'] = True
         return True
+    if owner_recovery.eligible(batch, report, implementation=implementation) or target.get('supervision'):
+        check_fresh(session, state, batch)
+        if not (independent and not target.get('supervision') and direct_review_repair(session, batch, target, data, report)):
+            return owner_recovery.supervise(session, state, batch, target, data, report)
     count = target.get('converging_repairs', 0)
     stop = None
     if prior and not prior.get('review_directed'):
@@ -584,7 +601,11 @@ def prior_probes(tasks, keys):
 def dispatch_repair(session, state, batch, target, data):
     if target.get('prior_probes'):
         data['prior_probes'] = target['prior_probes']
-    if data.pop('review_directed', False):
+    if target.get('supervision', {}).get('phase') == 'handoff':
+        check_fresh(session, state, batch)
+        owner_recovery.handoff(session, batch, target, data)
+        session.save(state)
+    elif data.pop('review_directed', False):
         data.pop('recovery_plan', None)
         data['repair_focus'] = ('Use the independent review_findings, direct_fix_path and reproducer for each blocker. '
                                 'Repair the supported failure and recheck all retained cases.')
@@ -623,6 +644,67 @@ def retry_verification(session, state, batch, target, report):
     return True
 
 
+def begin_verification_recovery(session, state, batch, target, review):
+    if not owner_recovery.eligible(batch, review):
+        return False
+    ep = owner_recovery.episode(session, state, batch, target, review)
+    if ep.get('reverified_tree') == batch['checkpoint']['tree'] or ep['phase'] == 'stopped':
+        return owner_recovery.stop(session, state, batch, target, target['recovery_stop'])
+    target.pop('recovery_stop', None)
+    ep['phase'] = 'investigating'
+    session.save(state)
+    return True
+
+
+def supervised_review_ready(session, state, batch, target, data):
+    """Resume a pending investigation or verify the actual fix before buying another review."""
+    ep = target.get('supervision')
+    if not ep or not automatic(batch):
+        return True
+    if ep['phase'] == 'stopped':
+        return False
+    if ep['phase'] == 'gate':
+        if owner_recovery.gate(session, state, batch, target):
+            return True
+        if ep['phase'] == 'stopped':
+            return False
+    if ep['phase'] in ('reviewing', 'verified'):
+        return True
+    if ep['phase'] != 'reverify' and not owner_recovery.supervise(session, state, batch, target, data, ep['evidence']):
+        return False
+    if ep['phase'] == 'reverify':
+        ep['phase'] = 'reviewing'
+        batch.pop('recovery_planning', None)
+        if target is batch:
+            batch.setdefault('review_reruns', {})['synthesis'] = uuid.uuid4().hex
+        session.save(state)
+        return True
+    batch['trace_candidate'] = session_trace.decision('repair_allocated', sources=[ep.get('trace')], key=ep['proposal'])
+    target['repairs'] += 1
+    if target is batch:
+        batch['combined_repair_pending'] = True
+    else:
+        target['status'] = 'repairing'
+    session.save(state)
+    data['review_findings'] = ep['evidence']
+    keys = [item['key'] for item in data['feedback']]
+    report = validate_result(dispatch_repair(session, state, batch, target, data), keys)
+    tree = batch['checkpoint']['tree']
+    if target is batch:
+        if report.get('verification_cases'):
+            raise ApiError('invalid_result', 'Combined repair must retain its verification contract.')
+        owner_contracts.bind(report, data['verification_cases'], tree)
+        batch.pop('combined_repair_pending', None)
+    else:
+        owner_contracts.implementation(target, report, tree)
+        target.update(implementation=report, status='reviewing')
+    if any(o['status'] == 'clarify' for o in report['outcomes']):
+        return owner_recovery.stop(session, state, batch, target, diagnosis(report))
+    session.save(state)
+    # Rebuild the caller's context after the source or implementation changed.
+    return None
+
+
 def task_review(session, state, batch, task, data):
     if task.get('prior_probes'):
         data = dict(data, prior_probes=task['prior_probes'])
@@ -647,6 +729,8 @@ def run_task(session, state, batch, task):
     # An unfinished assessment retries review. A completed rejection instead
     # supplies the existing findings to the bounded repair path below.
     saved_review = None
+    if automatic(batch) and task.get('supervision') and task.get('before'):
+        task['status'] = 'reviewing'
     task.pop('repair_stop_reason', None)
     resuming_plan = automatic(batch) and batch.get('recovery_planning') == task['id']
     if ((task["status"] == 'needs_attention' or (resuming_plan and task['status'] == 'reviewing'))
@@ -699,6 +783,13 @@ def run_task(session, state, batch, task):
         data["implementation_report"] = task["implementation"]
         if task.get("review", {}).get("complete") is False:
             data["previous_incomplete_review"] = task["review"]
+        ready = supervised_review_ready(session, state, batch, task, data)
+        if ready is None:
+            saved_review = None
+            continue
+        if not ready:
+            task['status'] = 'needs_attention'
+            return False
         review_scope(batch, task, data)
         if saved_review is not None and data.get('scope_check'):
             try:
@@ -720,13 +811,16 @@ def run_task(session, state, batch, task):
                 task.update(review=review, after=batch['checkpoint'], status='needs_attention')
                 session.save(state)
                 return False
-        if automatic(batch):
+        if automatic(batch) and not task.get('supervision'):
             review = converge(task, review, data)
         owner_scope.remember_observations(batch, review)
         task["review"] = review
         task["after"] = batch["checkpoint"]
         session.save(state)
         if successful(review):
+            task.pop('verification_blocked', None)
+            if task.get('supervision'):
+                task['supervision']['phase'] = 'verified'
             task["status"] = "complete"
             session.save(state)
             return True
@@ -740,11 +834,16 @@ def run_task(session, state, batch, task):
             return False
         if automatic(batch):
             clarify = any(o['status'] == 'clarify' for o in review['outcomes'])
-            if clarify or stop_reason:
+            if clarify or stop_reason or (can_repair and task.get('supervision')):
                 alternate = recovery_plan(session, state, batch, task, data, review, independent=True)
-            elif not review['complete'] and retry_verification(session, state, batch, task, review):
-                continue
-        if alternate or (can_repair and not stop_reason):
+            elif not review['complete']:
+                if retry_verification(session, state, batch, task, review):
+                    continue
+                if begin_verification_recovery(session, state, batch, task, review):
+                    continue
+        if alternate and task.get('supervision', {}).get('phase') == 'reverify':
+            continue
+        if alternate or (can_repair and not stop_reason and not task.get('supervision')):
             evidence = repair_evidence(review, tree)
             prior_seen = task.get('repair_evidence', {}).get('seen_blockers', [] if not task['repairs'] else None)
             rows = review.get('repair_basis') or []
@@ -753,7 +852,7 @@ def run_task(session, state, batch, task):
                 evidence['seen_blockers'] = sorted(blocker_ids(review).union(prior_seen))
             task['repair_evidence'] = evidence
             emit('progress', message=f"Owner task {task['id']}: automatic repair {task['repairs'] + 1}.")
-            task['trace_result'] = session_trace.decision('repair_allocated', sources=[task.get('trace_result')], key=f"{batch['id']}:{task['id']}:{task['repairs']}")
+            task['trace_result'] = session_trace.decision('repair_allocated', sources=[task.get('trace_result'), task.get('supervision', {}).get('trace')], key=f"{batch['id']}:{task['id']}:{task['repairs']}")
             task["repairs"] += 1  # Persist before launching; crashes do not grant extra repairs.
             task["status"] = "repairing"
             session.save(state)
@@ -790,6 +889,13 @@ def final_review(session, state, batch):
         batch["checkpoint"] = owner_format.gate(session, state, batch, batch["baseline"], batch["checkpoint"], final=True)
         data = context(session, state, batch, keys, batch["baseline"])
         data["verification_cases"] = owner_contracts.final_cases(batch)
+        data['scope'] = 'Verify the combined patch.'
+        ready = supervised_review_ready(session, state, batch, batch, data)
+        if ready is None:
+            continue
+        if not ready:
+            batch.update(status='paused', error=batch.get('recovery_stop'))
+            return
         review_scope(batch, batch, data)
         last_fix = next((a for a in reversed(batch.get('attempts', [])) if a['role'] == 'fix'), {})
         if (last_fix.get('after', {}).get('tree') == batch['checkpoint']['tree']
@@ -818,12 +924,15 @@ def final_review(session, state, batch):
             if batch.get('recovery_stop'):
                 batch.update(status='paused', error=batch['recovery_stop'])
                 return
-        if automatic(batch):
+        if automatic(batch) and not batch.get('supervision'):
             review = converge(batch, review, data)
         owner_scope.remember_observations(batch, review)
         batch["review"] = review
         batch['review_tree'] = batch['checkpoint']['tree']
         if successful(review):
+            batch.pop('verification_blocked', None)
+            if batch.get('supervision'):
+                batch['supervision']['phase'] = 'verified'
             batch.update(status="ready", final_tree=batch["checkpoint"]["tree"], completed_at=now(),
                          verified_items=keys, verified_fingerprints={i["key"]: i["fingerprint"] for i in session.items(state, keys)},
                          verified_base=owner_change(state)['target']['head'])
@@ -839,13 +948,18 @@ def final_review(session, state, batch):
         if automatic(batch) and not repair:
             if repairable(review) or any(o['status'] == 'clarify' for o in review['outcomes']):
                 repair = recovery_plan(session, state, batch, batch, data, review)
-            elif not review['complete'] and retry_verification(session, state, batch, batch, review):
-                continue
+            elif not review['complete']:
+                if retry_verification(session, state, batch, batch, review):
+                    continue
+                if begin_verification_recovery(session, state, batch, batch, review):
+                    continue
             if batch.get('recovery_stop'):
                 batch.pop('recovery_planning', None)
                 batch['error'] = batch['recovery_stop']
+        if repair and batch.get('supervision', {}).get('phase') == 'reverify':
+            continue
         if repair:
-            batch['trace_candidate'] = session_trace.decision('repair_allocated', sources=[session_trace.marked('acceptance_result')], key=f"{batch['id']}:combined:{batch['repairs']}")
+            batch['trace_candidate'] = session_trace.decision('repair_allocated', sources=[session_trace.marked('acceptance_result'), batch.get('supervision', {}).get('trace')], key=f"{batch['id']}:combined:{batch['repairs']}")
             batch["repairs"] += 1
             batch['combined_repair_pending'] = True
             session.save(state)
@@ -854,9 +968,13 @@ def final_review(session, state, batch):
             if result.get('verification_cases'):
                 raise ApiError('invalid_result', 'Integration repair must preserve the completed task contracts; explicitly replan new requirements.')
             owner_contracts.bind(result, data["verification_cases"], batch["checkpoint"]["tree"])
+            if batch.get('supervision', {}).get('phase') == 'gate' and not any(o['status'] == 'clarify' for o in result['outcomes']):
+                batch.pop('combined_repair_pending', None)
+                session.save(state)
+                continue
             while (automatic(batch) and not disputed_expectation(result)
                    and (not result['complete'] or any(o['status'] == 'clarify' for o in result['outcomes']))):
-                if not recovery_plan(session, state, batch, batch, data, result):
+                if not recovery_plan(session, state, batch, batch, data, result, implementation=True):
                     batch['error'] = batch['recovery_stop']
                     batch.pop('combined_repair_pending', None)
                     break
@@ -1150,8 +1268,11 @@ def _execute(session, state, request):
                 if published_baseline:
                     # The remote now contains the exact local baseline already used for these tasks.
                     batch["remote_head"] = remote
-                same_settings = (issue_settings(batch["settings"]) == issue_settings(state["settings"]) if is_harness
-                                 else batch["settings"] == state["settings"])
+                if not is_harness:
+                    # Only future supervisor choices and the optional time limit can change on a started batch.
+                    update_recovery_settings(batch['settings'], state['settings'])
+                same_settings = (issue_settings(batch['settings']) == issue_settings(state['settings']) if is_harness
+                                 else batch['settings'] == state['settings'])
                 if not same_settings:
                     if is_harness:
                         from .issue_settings import change_batch
@@ -1217,7 +1338,9 @@ def _execute(session, state, request):
                     if request.get('adopt'):
                         target.pop('held_checkpoint', None)
                     reset_recovery(target)
-            elif batch.get('recovery_stop') and not retry_final:
+            elif batch.get('recovery_stop') and automatic(batch) and owner_recovery.resume_stops(session, state, batch):
+                retry_final = False
+            elif batch.get('recovery_stop') and (not retry_final or batch.get('supervision')):
                 emit('progress', message='Returned the saved recovery stop. No new repair ran. '
                      'Inspect the recovery diagnosis before retrying or replanning.')
                 return session.view(state)
@@ -1257,6 +1380,9 @@ def _execute(session, state, request):
                         probes = prior_probes(batch['tasks'], task['items'])
                         if probes:
                             task['prior_probes'] = probes
+                    batch['archived_recovery_seconds'] = batch.get('archived_recovery_seconds', 0) + sum(
+                        ep.get('elapsed', 0) for t in batch['tasks'] if t not in retained
+                        for ep in t.get('previous_supervision', []))
                     batch["plans"].append({"at": now(), "previous_tasks": copy.deepcopy(batch["tasks"]), "plan": plan})
                     retained_ids = {t['id'] for t in retained}
                     for task in retained:

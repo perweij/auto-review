@@ -575,20 +575,31 @@ Review explicitly distinguishes passing verification, concrete defects requiring
 changes, and verification that could not finish. A failing regression test proving
 a defect enters the bounded repair pass; an unavailable test environment pauses
 for verification to be retried. Resuming an unchanged rejection passes the saved
-findings to the fixer if a repair remains. With **Auto commit**, Owner retries an incomplete check on the saved candidate and
-requests an alternative plan when direct repairs run out. It records the approaches
-tried. Each task and the combined patch have three recovery attempts. On the first
-task recovery, Owner can send the independent review directly to the fixer if the
-last repair made measurable progress and each remaining blocker has a new focused
-check, an original requirement or feedback citation, and a tracked file to fix.
-The repair still receives an independent check. Repeated failures and combined
-repairs go through planning. Recovery plans refer to retained verification cases
-by ID. Only ordinary task recovery can propose additional cases. After the three attempts,
-Owner focuses further repairs on failed cases, defects supported by original
-requirements, and regressions of supported behavior. Other findings stay visible
-as observations. A repeated repair, or a fixer call lasting five minutes or more,
-prompts the next independent check to identify the supported scenario, cite its
-source and give the smallest decisive check. This uses the scheduled review.
+findings to the fixer if a repair remains. With **Auto commit**, a technical
+stop can start a recovery investigation for one task or for the combined patch.
+A progressing task with a newly located defect can still go directly to the
+fixer. A repeated or unresolved blocker goes to the supervisor with the selected
+feedback, retained cases and previous observations. The supervisor uses the task
+check model by default. Choose a different recovery model in Owner settings if
+desired. Both CLI and Emacs use the configured provider login automatically.
+
+The supervisor works in a disposable checkout of the current candidate. When independent
+tasks have advanced the tree, it can compare the held task's earlier checkout and
+propose a repair against the tree containing the completed work. It cites the requirement, predicts
+a check's result and can propose a patch. The controller runs each check on the
+saved candidate and again with the proposed patch, using the batch's verification
+profile. A repair must improve a failing check and preserve earlier passing
+controls. Before a handoff, the passing probes must cover every reported blocker
+and every failed or unavailable retained case. A failed or inconclusive exploratory
+check stays in the investigation history. Once passing checks cover the requirements,
+that exploratory result can be set aside. The fixer receives the demonstrated change and the controller checks
+the actual result before independent review. An incomplete assessment can also
+be rechecked on the same tree after a focused probe succeeds. The existing final
+reviewers and synthesis still decide whether the batch is ready.
+
+A repeated repair, or a fixer call lasting five minutes or more, prompts the next
+independent check to identify the supported scenario, cite its source and give
+the smallest decisive check.
 If this scope check rejects a feedback citation during final synthesis, Owner asks
 the synthesis model for the exact quote and validates the amended report. A valid
 citation preserves the existing findings and case evidence. If the discussion
@@ -600,18 +611,21 @@ Owner records the old and new expectations, rationale and evidence, then verifie
 the same candidate again. Every required case still needs evidence. Conflicting
 original requirements or a second proposed revision to the same case need a decision.
 
-Up to three further repairs can target the remaining defects. At a stopping point, a new reproducer, new check evidence, or a
-verified gain on retained cases can trigger a progress assessment. The planner
-compares the evidence with earlier attempts. If it identifies a concrete advance
-and a focused way to verify the remaining repair, Owner continues automatically
-on the current candidate and logs the reason. Each further override requires fresh
-evidence and preserves the existing case contract. If a failure recurs after replanning,
-required cases keep failing, verification remains unavailable, or the planner needs a
-decision from you, the log shows the reason. Owner keeps the
-blocked candidate in a Git checkpoint and continues independent tasks. Automatic
-commits and replies wait until combined verification succeeds. Inspect the diagnosis,
-address the blocker, then use `p` to replan and resume unfinished work. Plain `r` shows the
-saved diagnosis when nothing has changed.
+A new observed result that rules out a prediction can earn another investigation.
+After two consecutive inconclusive turns, Owner saves the diagnosis and holds
+the task. It can continue independent tasks. Each investigation and its paired
+replays share five minutes of active time. Verification profile preparation has
+its own timeout. The optional Owner setting `recovery_limit_seconds` caps total
+batch recovery time including preparation. If the limit causes a pause, raising
+or removing it allows the next resume to continue the saved investigation.
+
+Use `r` or `pr-review owner PR resume --batch BATCH_ID` on an eligible saved technical stop. Completed work
+and validated experiments carry forward. Resuming an exhausted investigation
+shows the recorded diagnosis. Use `p` to replan after changing the requirements
+or adopt inspected manual changes. The local execution report's generated graph
+shows the investigation, controller replays, handoff, verification or pause.
+Its stage details link to the saved hypotheses, commands and observed results.
+Commits and replies wait for combined verification.
 
 After committing, return to Owner and press `g`. An exact match to a verified
 fix automatically finishes its local findings and moves the completed fix under
@@ -678,8 +692,10 @@ Settings have a `fix` and a `review` object, each with `provider`, `model` and
 `effort`, an optional `final_review` object, and `verification: "focused"`.
 
 - `fix` is the implementation session.
-- `review` configures focused per-task checks only. Each task check is one
+- `review` configures focused per-task checks and supplies the default recovery model. Each task check is one
   lightweight provider call; it never uses the review engine.
+- Optional `recovery` overrides the supervisor provider, model and effort for future investigations.
+- Optional `recovery_limit_seconds` caps the time spent investigating and replaying across the batch.
 - `final_review` configures the [shared review engine](#shared-review-engine) that
   verifies the combined fixes (and `fix-issue` acceptance):
   `{reviewer_slots, synthesis, synthesis_tests}`. `reviewer_slots` holds one or two
@@ -714,7 +730,7 @@ the engine's final verification. An Owner task can receive two automatic repairs
 The second requires a changed source tree and independent review evidence of progress:
 fewer distinct blockers, additional original feedback addressed while retaining previous
 successes, or a previously failed or unavailable case now verified. Merely rewriting
-a blocker does not count. The combined patch gets one direct repair before automatic replanning.
+a blocker does not count. The combined patch gets one direct repair before an evidence-led recovery investigation.
 Each final review receives every earlier final round's findings with their severity
 and blocking status. A concern an earlier round judged nonblocking can block only
 when the synthesis declares new evidence for it, which the validator checks. A repair changes the tree, which is a new candidate. Incomplete checks,

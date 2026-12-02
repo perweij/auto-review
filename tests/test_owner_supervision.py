@@ -1,0 +1,395 @@
+"""Owner recovery from technical stops, using real detached Git checkouts."""
+import os
+import json
+from pathlib import Path
+import subprocess
+import unittest
+from unittest.mock import patch
+
+import test_owner as fixtures
+from pr_review import owner_experiments, owner_git, owner_recovery
+from pr_review.common import ApiError
+from pr_review.owner_state import OwnerSession
+from pr_review.storage import write_json
+
+PATCH = """diff --git a/source.txt b/source.txt
+--- a/source.txt
++++ b/source.txt
+@@ -1 +1 @@
+-fixed
++recovered
+"""
+
+
+def proposal(patch_text=PATCH):
+    return dict(action='experiment', hypothesis='The output still has the old value.',
+                focus='Correct the returned value and retain the other behavior.', patch=patch_text, probes=[
+                    dict(name='selected output', covers=list(owner_recovery.obligations({'blocking': ['Wrong output']})), reference='thread:T1', quote='Please fix this', predicts_pass=False,
+                         argv=['python3', '-B', '-'], stdin="from pathlib import Path\n"
+                         "import subprocess\nassert not subprocess.check_output(['git', 'remote'])\n"
+                         "raise SystemExit(0 if Path('source.txt').read_text() == 'recovered\\n' else 1)\n")])
+
+
+class SupervisionTest(unittest.TestCase):
+    def setUp(self):
+        self.f = fixtures.OwnerTest()
+        self.addCleanup(self.f.doCleanups)
+        self.f.setUp()
+        self.supervisors = []
+        self.review_trees = []
+
+    def drive(self, *, combined=False, answer=proposal, implement=True, blockers=None, batch_id=None):
+        def model(session, state, batch, role, data):
+            if role == 'supervisor':
+                self.supervisors.append(data)
+                return answer() if answer else owner_experiments.investigate(session, state, batch, data)
+            result = self.f.model(session, state, batch, role, data)
+            if role == 'fix' and data.get('supervision_probes') and implement:
+                self.assertIn(PATCH, data['repair_focus'])
+                Path(state['worktree'], 'source.txt').write_text('recovered\n')
+                batch['checkpoint'] = owner_git.checkpoint(session, state, 'focused repair')
+            if role == 'review' and combined == bool(data.get('scope')):
+                self.review_trees.append(batch['checkpoint']['tree'])
+                if Path(state['worktree'], 'source.txt').read_text() == 'fixed\n':
+                    result.update(assessment='changes_requested', blocking=blockers or ['Wrong output'], case_results=[],
+                                  repair_basis=[dict(kind='feedback', blocker=b, reference='thread:T1',
+                                                     source='Please fix this', scenario='Read output', impact='Wrong value',
+                                                     reproducer='Check selected output') for b in blockers or ['Wrong output']])
+            return result
+        with patch('pr_review.owner_providers.invoke', side_effect=model):
+            view = self.f.request('owner-fix', batch=batch_id) if batch_id else self.f.fix(auto_commit=True)
+            return view['batches'][-1]
+
+    def test_successful_round_never_starts_an_investigation(self):
+        batch = self.f.fix(auto_commit=True)['batches'][-1]
+        self.assertEqual('ready', batch['status'])
+        self.assertNotIn('supervisor', [role for role, _ in self.f.calls])
+        self.assertFalse(any('supervision' in t for t in [batch, *batch['tasks']]))
+        report = json.loads(Path(batch['execution_report']['report_data_path']).read_text())
+        self.assertFalse(any('recovery/' in row['role'] for row in report['activities']))
+
+    def test_individual_recovery_gate_and_report(self):
+        batch = self.drive()
+        self.assertEqual('ready', batch['status'])
+        target = batch['tasks'][0]
+        self.assertEqual('verified', target['supervision']['phase'])
+        self.assertEqual(1, len(self.supervisors))
+        self.assertEqual(3, len(self.review_trees))
+        report = json.loads(Path(batch['execution_report']['report_data_path']).read_text())
+        rows = [r for r in report['activities'] if r['role'].startswith('recovery/')]
+        self.assertEqual(['experiment', 'fail', 'pass', 'pass'], [r['status'] for r in rows])
+        self.assertTrue(all(Path(r['recovery_artifact']).is_file() for r in rows))
+        edges = [(e['source'], e['target']) for e in report['transitions']]
+        self.assertIn((rows[0]['id'], rows[1]['id']), edges)
+        diagram = Path(batch['execution_report']['report_path']).read_text()
+        self.assertIn('Recovery investigation', diagram)
+        self.assertIn('Recovery handoff', diagram)
+        self.assertIn('Recovery independent check', diagram)
+
+    def test_combined_recovery_verifies_again(self):
+        batch = self.drive(combined=True)
+        self.assertEqual('ready', batch['status'])
+        self.assertEqual('verified', batch['supervision']['phase'])
+        self.assertEqual(1, len(self.supervisors))
+        self.assertEqual(3, len(self.review_trees))
+        self.assertEqual(batch['final_tree'], self.review_trees[-1])
+
+    def test_two_inconclusive_turns_reuse_evidence_and_resume_without_cost(self):
+        batch = self.drive(answer=lambda: proposal(''))
+        ep = batch['tasks'][0]['supervision']
+        self.assertEqual(('stopped', 2, 1), (ep['phase'], len(ep['turns']), len(ep['receipts'])))
+        self.assertEqual(2, len(self.supervisors))
+        with patch('pr_review.owner_providers.invoke') as paid, patch('pr_review.owner_providers.preflight') as auth:
+            self.f.request('owner-read')
+            resumed = self.f.request('owner-fix', batch=batch['id'])['batches'][-1]
+            paid.assert_not_called()
+            auth.assert_not_called()
+        self.assertEqual(batch['recovery_stop'], resumed['recovery_stop'])
+
+    def test_fixer_must_produce_the_demonstrated_change_before_review(self):
+        batch = self.drive(implement=False)
+        self.assertEqual('paused', batch['status'])
+        self.assertEqual(2, len(self.review_trees))
+        self.assertEqual(2, len(self.supervisors))
+        self.assertIn('failed the demonstrated controls', self.supervisors[-1]['input']['latest_observation'])
+
+    def test_failed_exploratory_probe_does_not_block_independent_review(self):
+        exploratory = dict(proposal()['probes'][0], name='Discarded hypothesis', covers=[],
+                           argv=['python3', '-c', 'raise SystemExit(1)'], stdin='')
+        def answer():
+            if len(self.supervisors) == 1:
+                return dict(proposal(''), probes=[exploratory])
+            return proposal()
+        batch = self.drive(answer=answer)
+        ep = batch['tasks'][0]['supervision']
+        identity = owner_recovery.controls_key(exploratory)
+        self.assertEqual('ready', batch['status'])
+        first, second = ep['turns']
+        self.assertEqual('fail', first['after'][identity])
+        self.assertNotIn(identity, second['before'])
+        self.assertEqual([owner_recovery.controls_key(proposal()['probes'][0])], ep['required_pass'])
+
+    def test_inconclusive_probe_can_be_superseded_by_passing_coverage(self):
+        def answer():
+            value = proposal()
+            value['probes'].append(dict(value['probes'][0], name='Unavailable harness',
+                                        argv=['python3', '-c', 'raise SystemExit(2)'], stdin=''))
+            return value
+        batch = self.drive(answer=answer)
+        ep = batch['tasks'][0]['supervision']
+        self.assertEqual('ready', batch['status'])
+        turn, = ep['turns']
+        self.assertCountEqual(['inconclusive', 'pass'], turn['after'].values())
+        fixer, = [data for role, data in self.f.calls if role == 'fix' and data.get('supervision_probes')]
+        self.assertEqual(['selected output'], [p['name'] for p in fixer['supervision_probes']])
+
+    def test_earlier_passing_exploratory_control_must_still_pass(self):
+        guard = dict(proposal()['probes'][0], name='Old behavior', covers=[],
+                     stdin="from pathlib import Path\nraise SystemExit(Path('source.txt').read_text() != 'fixed\\n')")
+        def answer():
+            if len(self.supervisors) == 1:
+                return dict(proposal(''), probes=[guard])
+            return proposal()
+        batch = self.drive(answer=answer)
+        ep = batch['tasks'][0]['supervision']
+        self.assertEqual('paused', batch['status'])
+        self.assertNotIn('handoffs', ep)
+        self.assertEqual('fail', ep['turns'][-1]['after'][owner_recovery.controls_key(guard)])
+
+    def test_frozen_legacy_combined_stop_is_investigated_on_plain_resume(self):
+        batch = self.drive(combined=True, answer=lambda: proposal(''))
+        session = OwnerSession({'session': self.f.path})
+        state = session.load()
+        target = state['batches'][-1]
+        target.pop('supervision')
+        target['attempts'].append(dict(role='plan', status='complete', after=target['checkpoint'], result=dict(
+            decision='repeated_failure', tasks=[dict(items=target['items'])])))
+        session.save(state)
+        self.assertTrue(self.f.request('owner-read')['batches'][-1]['can_investigate_recovery'])
+        def investigate(session, state, batch, role, data):
+            self.assertEqual('supervisor', role)
+            return dict(action='stop', hypothesis='Both earlier candidates failed.', focus='Need a discriminating sample.',
+                        probes=[], patch='')
+        with patch('pr_review.owner_providers.invoke', side_effect=investigate) as model:
+            resumed = self.f.request('owner-fix', batch=batch['id'])['batches'][-1]
+            model.assert_called_once()
+        self.assertEqual('Need a discriminating sample.', resumed['recovery_stop'])
+        self.assertEqual(batch['checkpoint']['tree'], resumed['checkpoint']['tree'])
+
+    def test_plain_resume_repairs_live_tree_with_held_tree_available_for_comparison(self):
+        session = OwnerSession({'session': self.f.path})
+        resumed = False
+        investigations = []
+        def model(session, state, batch, role, data):
+            root = Path(state['worktree'])
+            if role == 'plan':
+                return dict(tasks=[dict(id=str(n), items=[item['key']], depends_on=[], rationale='Independent',
+                                        expected=[dict(item=item['key'], outcome='fixed')])
+                                   for n, item in enumerate(data['feedback'], 1)])
+            if role == 'supervisor':
+                if not resumed:
+                    return dict(proposal(''), action='stop', focus='Hold failed task for investigation.')
+                held = batch['tasks'][0]['held_checkpoint']['tree']
+                self.assertEqual(batch['checkpoint']['tree'], data['tree'])
+                self.assertNotEqual(held, data['tree'])
+                with owner_experiments.workspace(session, state, batch, data['tree'], Path(data['directory']),
+                                                 data['budget'], comparisons=data['input']['comparison_trees']) as (cwd, *_):
+                    self.assertEqual('held', self.f.git('show', held + ':source.txt', cwd=cwd))
+                    self.assertEqual('sibling\n', (cwd / 'source.txt').read_text())
+                    (cwd / 'source.txt').write_text('sibling\nrecovered\n')
+                    diff = self.f.git('diff', cwd=cwd) + '\n'
+                investigations.append(diff)
+                value = proposal(diff)
+                value['probes'][0]['stdin'] = ("from pathlib import Path\n"
+                    "raise SystemExit(Path('source.txt').read_text() != 'sibling\\nrecovered\\n')\n")
+                return value
+            result = dict(summary='Checked selected output', complete=True, blocking=[], checks=['read source.txt'],
+                          outcomes=[dict(item=i['key'], status='fixed', evidence='Read the output')
+                                    for i in data['feedback']])
+            first = data.get('task') and data['feedback'][0]['key'] == 'thread:T1'
+            if role == 'fix':
+                if resumed:
+                    self.assertIn(investigations[-1], data['repair_focus'])
+                    subprocess.run(['git', 'apply', '-'], cwd=root, input=investigations[-1], text=True, check=True)
+                else:
+                    (root / 'source.txt').write_text('held\n' if first else 'sibling\n')
+                batch['checkpoint'] = owner_git.checkpoint(session, state, 'task fix')
+            elif first and not resumed:
+                result.update(assessment='changes_requested', blocking=['Wrong output'], case_results=[],
+                              repair_basis=[dict(kind='feedback', blocker='Wrong output', reference='thread:T1',
+                                                 source='Please fix this', scenario='Read output', impact='Wrong value',
+                                                 reproducer='Check selected output')])
+            return result
+        with patch('pr_review.owner_providers.invoke', side_effect=model):
+            self.f.fix(auto_commit=True)
+            state = session.load()
+            batch = state['batches'][-1]
+            task, sibling = batch['tasks']
+            self.assertEqual('complete', sibling['status'])
+            # A pre-supervisor batch persisted the planner decision at the held checkpoint.
+            task.pop('supervision')
+            batch['attempts'].append(dict(role='plan', after=task['held_checkpoint'], status='complete', result=dict(
+                decision='repeated_failure', tasks=[dict(items=task['items'])])))
+            session.save(state)
+            resumed = True
+            batch = self.f.request('owner-fix', batch=batch['id'])['batches'][-1]
+        self.assertEqual(1, len(investigations))
+        self.assertEqual('ready', batch['status'])
+        self.assertEqual('sibling\nrecovered', self.f.git('show', batch['final_tree'] + ':source.txt'))
+        ep = batch['tasks'][0]['supervision']
+        self.assertEqual('verified', ep['phase'])
+        turn, = ep['turns']
+        self.assertEqual(['fail'], list(turn['held'].values()))
+        self.assertEqual(['fail'], list(turn['before'].values()))
+        self.assertEqual(['pass'], list(turn['after'].values()))
+
+    def test_configured_claude_supervisor_runs_in_detached_checkout(self):
+        session = OwnerSession({'session': self.f.path})
+        state = session.load()
+        state['settings']['recovery'] = dict(provider='claude', model='opus', effort='high')
+        session.save(state)
+        binary = self.f.root / 'claude'
+        binary.write_text("""#!/usr/bin/env python3
+import json, os, subprocess, sys
+assert '--json-schema' in sys.argv and 'opus' in sys.argv
+assert subprocess.run(['git', 'symbolic-ref', '-q', 'HEAD']).returncode == 1
+assert not subprocess.check_output(['git', 'remote'])
+assert 'retained_cases' in sys.stdin.read()
+print(json.dumps(dict(type='result', subtype='success', structured_output=dict(
+    action='stop', focus='No supported repair.', hypothesis='Missing original example.', patch='', probes=[]))))
+""")
+        binary.chmod(0o700)
+        with patch('pr_review.owner_providers.discover', return_value={'models': [dict(value=state['settings']['recovery']['model'], efforts=['high'])]}), patch.dict(os.environ, {'PATH': str(self.f.root) + os.pathsep + os.environ['PATH'],
+                                     'HOME': str(self.f.root), 'CLAUDE_CONFIG_DIR': str(self.f.root / 'claude-home')}):
+            batch = self.drive(answer=None)
+        ep = batch['tasks'][0]['supervision']
+        self.assertEqual('No supported repair.', ep['message'])
+        self.assertEqual('opus', ep['turns'][0]['choice']['model'])
+
+    def test_codex_supervisor_and_controller_use_captured_profile(self):
+        session = OwnerSession({'session': self.f.path})
+        state = session.load()
+        state['settings']['recovery'] = dict(provider='codex', model='test-model', effort='high')
+        session.save(state)
+        from pr_review import environment
+        profile = dict(version=1, projects=dict(unit=dict(directory='.', environment=dict(RECOVERY_PROFILE='ready'))))
+        write_json(environment.location(session.repo.project), {'profile': profile})
+        value = proposal()
+        probe = value['probes'][0]
+        probe['argv'] = ['pr-review-check', 'unit', *probe['argv']]
+        probe['stdin'] = "import os\nassert os.environ['RECOVERY_PROFILE'] == 'ready'\n" + probe['stdin']
+        binary = self.f.root / 'codex'
+        binary.write_text("""#!/usr/bin/env python3
+import json, os, subprocess, sys
+from pathlib import Path
+assert '--output-schema' in sys.argv and 'test-model' in sys.argv
+assert subprocess.check_output(['pr-review-check', 'unit', 'printenv', 'RECOVERY_PROFILE']).strip() == b'ready'
+assert 'pr-review-check PROJECT' in sys.stdin.read()
+Path(sys.argv[sys.argv.index('-o') + 1]).write_text(%r)
+print(json.dumps({'type': 'turn.completed'}))
+""" % json.dumps(value))
+        binary.chmod(0o700)
+        with patch('pr_review.owner_providers.discover', return_value={'models': [dict(value=state['settings']['recovery']['model'], efforts=['high'])]}), patch.dict(os.environ, {'PATH': str(self.f.root) + os.pathsep + os.environ['PATH'],
+                                     'HOME': str(self.f.root), 'CODEX_HOME': str(self.f.root / 'codex-home')}):
+            batch = self.drive(answer=None)
+        self.assertEqual('ready', batch['status'])
+        self.assertEqual(1, len(self.supervisors))
+        self.assertEqual('test-model', batch['tasks'][0]['supervision']['turns'][0]['choice']['model'])
+
+    def test_reworded_negative_prediction_cannot_earn_unlimited_attempts(self):
+        def answer():
+            value = proposal('')
+            probe = value['probes'][0]
+            probe['predicts_pass'] = True
+            probe['stdin'] += '# alternative wording ' + str(len(self.supervisors))
+            return value
+        batch = self.drive(answer=answer)
+        ep = batch['tasks'][0]['supervision']
+        self.assertEqual(3, len(self.supervisors))
+        self.assertEqual(1, len(ep['refuted']))
+        self.assertEqual(2, ep['inconclusive'])
+
+    def test_elapsed_limit_includes_archived_episodes_and_subsequent_resume(self):
+        ep = dict(phase='stopped', paused_for='recovery_budget', elapsed=2, evidence=dict(assessment='changes_requested'))
+        batch = dict(auto_commit=True, supervision=ep, archived_recovery_seconds=3,
+                     tasks=[dict(previous_supervision=[dict(elapsed=4)], supervision=dict(elapsed=1))])
+        self.assertEqual(0, owner_recovery.remaining({'recovery_limit_seconds': 10}, batch))
+        self.assertFalse(owner_recovery.resumable(batch, batch, {'recovery_limit_seconds': 10}))
+        self.assertTrue(owner_recovery.resumable(batch, batch, {'recovery_limit_seconds': 11}))
+
+    def test_missing_profile_project_is_inconclusive(self):
+        def answer():
+            value = proposal()
+            value['probes'][0]['argv'] = ['pr-review-check', 'missing', 'python3', '-']
+            return value
+        batch = self.drive(answer=answer)
+        ep = batch['tasks'][0]['supervision']
+        self.assertEqual('stopped', ep['phase'])
+        self.assertEqual(2, len(self.review_trees))
+        self.assertTrue(all(r['status'] == 'inconclusive' for r in ep['receipts'].values()))
+        self.assertEqual('environment', ep['paused_for'])
+        self.f.request('environment-save', profile=dict(version=1, projects=dict(missing=dict(directory='.'))))
+        self.f.request('environment-apply', batch=batch['id'])
+        resumed = self.drive(answer=answer, batch_id=batch['id'])
+        self.assertEqual('ready', resumed['status'])
+        self.assertEqual(ep['id'], resumed['tasks'][0]['previous_supervision'][0]['id'])
+
+    def test_partial_experiment_cannot_dispatch_combined_fixer(self):
+        other = 'Second independent regression'
+        def answer():
+            value = proposal()
+            value['probes'].append(dict(value['probes'][0], name='Second check', argv=['python3', '-c', 'exit(2)'],
+                                        stdin='', covers=list(owner_recovery.obligations({'blocking': [other]}))))
+            return value
+        batch = self.drive(combined=True, answer=answer, blockers=['Wrong output', other])
+        self.assertEqual('paused', batch['status'])
+        self.assertEqual(1, batch['repairs'])  # Only the ordinary combined repair.
+        self.assertEqual(2, len(self.review_trees))
+        self.assertIn('passing evidence', batch['recovery_stop'])
+        self.assertIn('previous_experiment_patch', self.supervisors[-1]['input'])
+
+    def test_interrupted_replay_reuses_sealed_proposal_and_baseline(self):
+        real = owner_experiments.replay
+        def replay(session, state, batch, tree, directory, probe, patch_text, budget):
+            if patch_text:
+                raise ApiError('cancelled', 'Interrupt paired replay')
+            return real(session, state, batch, tree, directory, probe, patch_text, budget)
+        with patch.object(owner_experiments, 'replay', side_effect=replay), self.assertRaises(ApiError):
+            self.drive()
+        batch = self.f.request('owner-read')['batches'][-1]
+        ep = batch['tasks'][0]['supervision']
+        self.assertEqual('pending', ep['turns'][0]['status'])
+        self.assertTrue(ep['turns'][0]['proposal_hash'])
+        self.assertEqual(1, len(ep['receipts']))
+        def model(session, state, batch, role, data):
+            self.assertNotEqual('supervisor', role)
+            result = self.f.model(session, state, batch, role, data)
+            if role == 'fix':
+                self.assertIn('supervision_probes', data)
+                Path(state['worktree'], 'source.txt').write_text('recovered\n')
+                batch['checkpoint'] = owner_git.checkpoint(session, state, 'resumed handoff')
+            return result
+        with patch('pr_review.owner_providers.invoke', side_effect=model):
+            resumed = self.f.request('owner-fix', batch=batch['id'])['batches'][-1]
+        self.assertEqual('ready', resumed['status'])
+        report = json.loads(Path(resumed['execution_report']['report_data_path']).read_text())
+        reused = [r for r in report['activities'] if r.get('reused_from')]
+        self.assertTrue({'recovery/investigation', 'recovery/probe'} <= {r['role'] for r in reused})
+
+    def test_bound_receipt_is_checked_before_reuse(self):
+        def answer():
+            if len(self.supervisors) == 2:
+                root = Path(self.supervisors[-1]['directory']).parent
+                receipt, = root.glob('probe-*/receipt.json')
+                receipt.write_text('{}')
+            return proposal('')
+        with self.assertRaises(ApiError) as caught:
+            self.drive(answer=answer)
+        self.assertEqual('integrity_failed', caught.exception.code)
+        self.assertEqual(2, len(self.review_trees))
+
+    def test_proposal_requires_a_selected_requirement(self):
+        value = proposal()
+        value['probes'][0]['quote'] = 'unrelated'
+        with self.assertRaises(ApiError):
+            owner_recovery.validate(value, {'feedback': self.f.feedback}, owner_recovery.obligations({'blocking': ['Wrong output']}))

@@ -397,6 +397,8 @@
                                (alist-get 'tasks batch)))
                   "\nCorrect the reported blocker, inspect the retained fix with d, then A adopts it for verification."
                 "\nCorrect the reported blocker. A adopts manual edits; r retries verification after a tool setup change.")))
+     ((magit-auto-review--true-p (alist-get 'can_investigate_recovery batch))
+      "Next: r investigates the saved technical blocker and keeps completed work.")
      ((magit-auto-review--true-p (alist-get 'can_retry_final_recovery batch))
       "Final recovery stopped. Address the blocker described below, then r retries final recovery and keeps all completed tasks.")
      ((alist-get 'recovery_stop batch) "Next: inspect the recovery diagnosis below. Address the blocker, then press p to replan and resume.")
@@ -1273,7 +1275,8 @@ With AUTOMATIC, also commit and stage replies."
                (not (magit-auto-review-owner--auto-pending-p batch)))
       (user-error "This fix is already committed; m inspects it in Magit"))
     (let ((request (magit-auto-review-owner--request "owner-fix" `(batch . ,(alist-get 'id batch)))))
-      (when (magit-auto-review--true-p (alist-get 'can_retry_final_recovery batch))
+      (when (and (magit-auto-review--true-p (alist-get 'can_retry_final_recovery batch))
+                 (not (magit-auto-review--true-p (alist-get 'can_investigate_recovery batch))))
         (setf (alist-get 'retry_final_recovery request) t))
       (when choose-mode
         (let ((choice (completing-read "Resume with: " '("Automatic commits and staged replies" "Manual commits") nil t nil nil
@@ -1696,6 +1699,8 @@ the wording of a saved batch's frozen settings."
                     (format "Saved %s settings: %s" (if (eq role 'fix) "fix" "task-check") choice-text)
                   (format "%s: %s" (if (eq role 'fix) "Fix" "Task check") choice-text))
                 lines))))
+    (when-let ((choice (alist-get 'recovery settings)))
+      (push (format "Recovery supervisor: %s" (magit-auto-review-owner--choice-text choice saved)) lines))
     (when-let ((final (alist-get 'final_review settings)))
       (dolist (slot (alist-get 'reviewer_slots final))
         (push (format (if saved "Saved final review %s settings: %s" "Final review %s: %s")

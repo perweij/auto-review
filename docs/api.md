@@ -447,13 +447,17 @@ and single-reviewer: its `review` choice is both the only slot (`reviewer-1`) an
 synthesis. The Owner view adds `effective_settings`, the configuration that will
 actually run (the saved value with `final_review` derived when absent), for the session
 and for every batch's frozen `settings`. It is computed for display and never
-persisted, so the `batch.settings != settings` comparison is unchanged. `settings`
+persisted. `settings`
 mutations keep `final_review` when supplied and never add it.
 
-If a batch stopped before recording any model attempts, plans, or tasks, resume
-adopts the current owner settings. Once model work exists, resume requires the
-batch's saved settings. This permits recovery from unsupported preflight choices
-without discarding the batch or its selected feedback.
+Optional `recovery` uses the same provider/model/effort object as `review`.
+Omitting it inherits the task check choice. The derived choice in `effective_settings.recovery`
+carries `inherited: true`, so saving an effective view preserves inheritance. A positive integer `recovery_limit_seconds`
+sets a batch elapsed-time limit for investigations and replays, including setup.
+These two settings can change between invocations. Each dispatched turn retains
+its actual model choice. For the other roles, once model work exists resume
+requires the saved batch settings. A batch that stopped before recording any
+model attempts, plans or tasks can adopt new choices.
 
 Owner views derive `superseded_by: [BATCH_ID,…]` for unused paused/interrupted
 batches whose unchanged feedback is entirely covered by newer verified work.
@@ -513,11 +517,16 @@ To resume, provide `batch` instead of `items`. Optional controls are `adopt: tru
 for explicitly inspected manual/partial changes, `replan: true` for unfinished
 or changed discussion, `skip: [TASK_ID,…]`, and `trusted_snapshot` from an exact
 `trust_required` error. That error also carries `paths` and `diff` for inspection.
-When the batch view reports `can_retry_final_recovery: true`, send
-`retry_final_recovery: true` with the batch ID to retry a stopped final recovery.
-It preserves completed and skipped tasks. Newly changed feedback returns
-`stale_discussion` and requires explicit replanning after inspection. A plain
-resume returns the saved recovery stop.
+A plain resume investigates a saved technical stop when the batch reports
+`can_investigate_recovery: true`. No subscription flag is needed. The task or
+batch `supervision` record contains the phase, controls, receipts and turns.
+Read and report operations never dispatch an investigation. Resuming a stopped
+supervision episode returns its saved diagnosis. Older clients may still send
+`retry_final_recovery: true` for batches advertising `can_retry_final_recovery`.
+Completed and skipped tasks are preserved. Changed feedback requires explicit
+replanning. The generated Owner execution report includes the observed recovery
+decisions and their dependencies. Probe receipts record commands, exit status
+and the exact candidate. Reused evidence consumes no additional model tokens.
 Resume keeps the original baseline and, once model work starts, settings; changed HEAD requires
 reconciliation and a new batch. Commit-only recovery instead recognizes its own
 recorded sequence. Unstaging code is a human operation. Integrity

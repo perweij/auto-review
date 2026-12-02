@@ -279,6 +279,9 @@ def finding_progress(batch, role, context):
 
 
 def invoke(session, state, batch, role, context):
+    if role == 'supervisor':
+        from .owner_experiments import investigate
+        return investigate(session, state, batch, context)
     try:
         return _invoke(session, state, batch, role, context)
     except ApiError as exc:

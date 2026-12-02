@@ -434,14 +434,16 @@ class RecoveryTest(unittest.TestCase):
         self.assertTrue(self.t.calls[0][1].get('scope'))
 
     def test_located_task_repair_resumes_once_and_spends_one_recovery_slot(self):
-        fixes, reviews, plans = [], [], []
+        fixes, reviews, investigations = [], [], []
         original = owner_fixes.dispatch_repair
         def model(session, state, batch, role, data):
+            if role == 'supervisor':
+                investigations.append(data['input']['current_findings']['blocking'])
+                return dict(action='stop', hypothesis='The located repair did not address six',
+                            focus='No remaining discriminating experiment.', patch='', probes=[])
             report = self.t.model(session, state, batch, role, data)
             if role == 'plan':
-                if data.get('automatic_recovery'):
-                    plans.append(copy.deepcopy(data['automatic_recovery']['plan_budget']))
-                    report.update(decision='repair', basis='Try an alternative to the failed direct repair')
+                self.assertNotIn('automatic_recovery', data)
                 return report
             if 'task' not in data:
                 return report
@@ -475,12 +477,12 @@ class RecoveryTest(unittest.TestCase):
             final = self.t.request('owner-fix', batch=batch['id'])['batches'][-1]
         task_after = final['tasks'][0]
         self.assertEqual(task['before'], task_after['before'])
-        self.assertEqual('complete', task_after['status'])
-        self.assertEqual(5, len(set(reviews)))
+        self.assertEqual('needs_attention', task_after['status'])
+        self.assertEqual(4, len(set(reviews)))
         direct = [d for d in fixes if d.get('repair_focus')]
         self.assertEqual([['six']], [d['review_findings']['blocking'] for d in direct])
         self.assertFalse(direct[0].get('recovery_plan'))
-        self.assertEqual([dict(this_plan=2, limit=owner_fixes.MAX_RECOVERY_PLANS)], plans)
+        self.assertEqual([['six']], investigations)
         self.assertFalse(task_after['recovery_attempts'][0]['pending'])
 
     def test_only_new_grounded_failures_on_a_progressing_task_get_direct_repair(self):

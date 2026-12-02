@@ -25,6 +25,8 @@
          (final (magit-auto-review-owner-settings--final)))
     (cons (pcase role
             ((or "fix" "review") (alist-get (intern role) magit-auto-review-owner-settings--draft))
+            ("recovery" (or (alist-get 'recovery magit-auto-review-owner-settings--draft)
+                            (alist-get 'review magit-auto-review-owner-settings--draft)))
             ("first" (elt (alist-get 'reviewer_slots final) 0))
             ("second" (nth 1 (append (alist-get 'reviewer_slots final) nil)))
             ("synthesis" (alist-get 'synthesis final))
@@ -33,7 +35,12 @@
 
 (defun magit-auto-review-owner-settings--set (field value)
   "Change FIELD to VALUE only in the draft."
-  (unless (memq field '(fix_provider fix_model fix_effort review_provider review_model review_effort))
+  (when (and (string-prefix-p "recovery_" (symbol-name field))
+             (not (alist-get 'recovery magit-auto-review-owner-settings--draft)))
+    (setf (alist-get 'recovery magit-auto-review-owner-settings--draft)
+          (copy-tree (alist-get 'review magit-auto-review-owner-settings--draft))))
+  (unless (memq field '(fix_provider fix_model fix_effort review_provider review_model review_effort
+                                     recovery_provider recovery_model recovery_effort))
     (unless (alist-get 'final_review magit-auto-review-owner-settings--draft)
       (setf (alist-get 'final_review magit-auto-review-owner-settings--draft)
             (magit-auto-review-owner-settings--final))))
@@ -52,6 +59,7 @@
   (let ((final (magit-auto-review-owner-settings--final)))
     (append (list (alist-get 'fix magit-auto-review-owner-settings--draft)
                   (alist-get 'review magit-auto-review-owner-settings--draft))
+            (when-let ((choice (alist-get 'recovery magit-auto-review-owner-settings--draft))) (list choice))
             (append (alist-get 'reviewer_slots final) nil)
             (list (alist-get 'synthesis final)))))
 (defun magit-auto-review-owner-settings--providers ()
@@ -113,11 +121,13 @@
 
 (defun magit-auto-review-owner-settings--children (_)
   "Build all role controls using the shared selector."
-  (let ((keys '("f" "r" "1" "2" "s")) rows)
-    (dolist (role '(fix review first second synthesis))
+  (let ((keys '("f" "r" "v" "1" "2" "s")) rows)
+    (dolist (role '(fix review recovery first second synthesis))
       (let* ((prefix (pop keys))
              (choice (car (magit-auto-review-owner-settings--target (intern (format "%s_provider" role)))))
-             (label (pcase role ('fix "Implementation") ('review "Task check") ('first "Final reviewer 1") ('second "Final reviewer 2") (_ "Final synthesis"))))
+             (label (pcase role ('fix "Implementation") ('review "Task check") ('recovery (if (alist-get 'recovery magit-auto-review-owner-settings--draft)
+                                                                 "Recovery supervisor" "Recovery supervisor (inherits task check)"))
+                               ('first "Final reviewer 1") ('second "Final reviewer 2") (_ "Final synthesis"))))
         (when choice
           (push label rows)
           (dolist (property '(provider model effort))
@@ -180,7 +190,21 @@
   "Edit session settings; started batches retain their saved settings."
   :refresh-suffixes t
   [:class transient-column :setup-children magit-auto-review-owner-settings--children]
-  ["Changes are local until Save; started batches keep frozen settings"
+  ["Changes are local until Save"
+   ("i" "Inherit task check for recovery" (lambda () (interactive)
+     (setq magit-auto-review-owner-settings--draft
+           (assq-delete-all 'recovery magit-auto-review-owner-settings--draft))) :transient t)
+   ("l" (lambda () (format "Recovery time limit: %s"
+                           (if-let ((seconds (alist-get 'recovery_limit_seconds magit-auto-review-owner-settings--draft)))
+                               (format "%s seconds" seconds) "unlimited")))
+    (lambda (seconds)
+      (interactive (list (read-number "Batch recovery seconds (0 for unlimited): "
+                                      (or (alist-get 'recovery_limit_seconds magit-auto-review-owner-settings--draft) 0))))
+      (unless (and (integerp seconds) (>= seconds 0)) (user-error "Enter whole seconds"))
+      (if (zerop seconds)
+          (setq magit-auto-review-owner-settings--draft
+                (assq-delete-all 'recovery_limit_seconds magit-auto-review-owner-settings--draft))
+        (setf (alist-get 'recovery_limit_seconds magit-auto-review-owner-settings--draft) seconds))) :transient t)
    ("u" (lambda () (format "Reuse fixer conversation: %s" (if magit-auto-review-owner-settings--reuse "on" "off")))
     (lambda () (interactive) (setq magit-auto-review-owner-settings--reuse (not magit-auto-review-owner-settings--reuse)))
     :transient t)

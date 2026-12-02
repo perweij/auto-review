@@ -34,13 +34,22 @@ def validate_settings(value):
     if not isinstance(value, dict) or value.get("verification") != "focused":
         raise ApiError("invalid_request", "Owner verification must be focused.")
     result = {"verification": "focused"}
-    for role in ("fix", "review"):
+    if "recovery_limit_seconds" in value:
+        limit = value["recovery_limit_seconds"]
+        if type(limit) is not int or limit <= 0:
+            raise ApiError("invalid_request", "Recovery time limit must be positive seconds.")
+        result["recovery_limit_seconds"] = limit
+    for role in ("fix", "review", "recovery"):
+        if role == "recovery" and role not in value:
+            continue
         choice = value.get(role)
         if not isinstance(choice, dict) or choice.get("provider") not in ("claude", "codex"):
             raise ApiError("invalid_request", "Choose Claude or Codex for each owner role.")
         result[role] = {key: require_text(choice.get(key), key) for key in ("provider", "model", "effort")}
         if any(v.startswith("-") or any(ord(c) < 32 for c in v) for v in result[role].values()):
             raise ApiError("invalid_request", "Invalid owner provider setting.")
+        if role == 'recovery' and choice.get('inherited') is True and result[role] == result['review']:
+            result.pop(role)
     if value.get("final_review") is not None:
         result["final_review"] = validate_final_review(value["final_review"])
     return result
@@ -49,12 +58,25 @@ def validate_settings(value):
 def effective_settings(settings):
     """Settings with the configuration that will actually run, including for legacy values."""
     result = copy.deepcopy(settings)
+    if isinstance(result.get("review"), dict):
+        result.setdefault("recovery", dict(result["review"], inherited=True))
     if result.get("final_review") is None:
         try:
             result["final_review"] = derive_final_review(result["review"])
         except (KeyError, TypeError):
             pass  # an incomplete legacy value has no derivable review; display and validation report it
     return result
+
+
+RECOVERY_SETTINGS = ('recovery', 'recovery_limit_seconds')
+
+
+def update_recovery_settings(settings, current):
+    for key in RECOVERY_SETTINGS:
+        if key in current:
+            settings[key] = copy.deepcopy(current[key])
+        else:
+            settings.pop(key, None)
 
 
 def issue_settings(settings):
@@ -261,6 +283,7 @@ def can_retry_final_recovery(batch):
     statuses = {task.get('status') for task in batch.get('tasks', [])}
     return (batch.get('status') == 'paused' and bool(batch.get('recovery_stop'))
             and batch.get('execution_kind') != 'issue_harness' and not batch.get('discussion_stale')
+            and batch.get('supervision', {}).get('phase') != 'stopped'
             and 'complete' in statuses and statuses <= {'complete', 'skipped'}
             and not any(task.get('recovery_stop') for task in batch['tasks']))
 
@@ -346,8 +369,11 @@ class OwnerSession:
         result['capabilities'] = capabilities(self.repo.project.forge, 'owner')
         result['fixing'] = fixing_availability(self, result)
         superseded = superseded_batches(result)
+        from . import owner_recovery
         from .session_report import saved_summary
         for batch in result["batches"]:
+            batch['can_investigate_recovery'] = batch['id'] not in superseded and bool(
+                owner_recovery.investigable_stops(batch, result['settings']))
             batch['can_retry_final_recovery'] = batch['id'] not in superseded and can_retry_final_recovery(batch)
             if batch.get("execution_report"):
                 batch["execution_report"] = saved_summary(batch["execution_report"])
@@ -361,7 +387,10 @@ class OwnerSession:
         result["effective_settings"] = effective_settings(result["settings"])
         for batch in result["batches"]:
             if isinstance(batch.get("settings"), dict) and "review" in batch["settings"]:
-                batch["effective_settings"] = effective_settings(batch["settings"])
+                effective = batch["effective_settings"] = effective_settings(batch["settings"])
+                if batch.get('execution_kind') != 'issue_harness' and batch.get('status') in ('paused', 'interrupted', 'running'):
+                    update_recovery_settings(effective, result['settings'])
+                    effective.setdefault('recovery', dict(batch['settings']['review'], inherited=True))
         from . import usage
         result['usage'] = usage.summary(usage.owner_root(self, result))
         result.update(session=str(self.path), revision=result.pop("sequence"))

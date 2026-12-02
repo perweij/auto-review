@@ -559,7 +559,7 @@ class OwnerAdapter(AcceptanceAdapter):
         implementer = [{'task': t['id'], 'rationale': t.get('rationale'), 'expected': t.get('expected'),
                         'implementation': {k: t.get('implementation', {}).get(k) for k in ('summary', 'checks', 'outcomes')}}
                        for t in self.data.get('completed_tasks', [])]
-        return {**{k: self.data[k] for k in ('disputed_implementation', 'case_reconciliations') if k in self.data},
+        return {**{k: self.data[k] for k in ('disputed_implementation', 'case_reconciliations', 'recovery_evidence') if k in self.data},
                 'verification_cases': self.cases(), 'implementer_reports': implementer, 'earlier_findings': earlier,
                 'earlier_rounds': earlier_rounds(self.batch)}
 

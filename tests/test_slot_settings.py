@@ -454,6 +454,9 @@ class OwnerFinalReviewSettingsTest(unittest.TestCase):
         effective = owner_state.effective_settings(value)
         self.assertEqual(value['final_review'], effective['final_review'])
         self.assertEqual(value, owner_state.validate_settings(effective))
+        self.assertTrue(effective['recovery']['inherited'])
+        explicit = dict(value, recovery=dict(value['review']))
+        self.assertEqual(explicit, owner_state.validate_settings(owner_state.effective_settings(explicit)))
 
 
 class OwnerPreflightTest(unittest.TestCase):

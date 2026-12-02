@@ -765,6 +765,22 @@
        (should (eq t (alist-get 'replan sent)))
        (should (equal (alist-get 'id batch) (alist-get 'batch sent)))))))
 
+(ert-deftest owner/resume-investigates-eligible-stop-without-retry-flag ()
+  (owner-test-buffer
+   (let* ((view (owner-test-view)) (batch (car (alist-get 'batches view))) sent)
+     (setf (alist-get 'status batch) "paused"
+           (alist-get 'recovery_stop batch) "Repeated failure"
+           (alist-get 'can_retry_final_recovery batch) t
+           (alist-get 'can_investigate_recovery batch) t
+           (car (alist-get 'batches view)) batch)
+     (magit-auto-review-owner--accept view)
+     (owner-test-goto 'owner-batch (alist-get 'id batch))
+     (cl-letf (((symbol-function 'magit-auto-review-owner--start) (lambda (req &optional _) (setq sent req))))
+       (magit-auto-review-owner-resume)
+       (should (equal (alist-get 'batch sent) (alist-get 'id batch)))
+       (should-not (assq 'retry_final_recovery sent))
+       (should-not (assq 'replan sent))))))
+
 (ert-deftest owner/resume-inherits-automatic-choice-and-prefix-can-change-it ()
   (owner-test-buffer
    (magit-auto-review-owner--accept (owner-test-auto-view))
@@ -1308,6 +1324,16 @@
                 (should (eq (alist-get 'reuse_fixer fields) :false))
                 (should (eq (alist-get 'expected_reuse_fixer fields) t)))))
      (magit-auto-review-owner-settings-save))))
+
+(ert-deftest owner/settings-recovery-inherits-until-overridden ()
+  (owner-test-settings
+   (magit-auto-review-owner-settings--set 'review_effort "medium")
+   (should (equal "medium" (alist-get 'effort (car (magit-auto-review-owner-settings--target 'recovery_effort)))))
+   (magit-auto-review-owner-settings--set 'recovery_effort "low")
+   (let ((saved (magit-auto-review--json (json-serialize
+                  (magit-auto-review-owner--settings-payload magit-auto-review-owner-settings--draft)))))
+     (should (equal "low" (alist-get 'effort (alist-get 'recovery saved))))
+     (should (equal "medium" (alist-get 'effort (alist-get 'review saved)))))))
 
 (ert-deftest owner/settings-final-choices-round-trip-and-slots-are-independent ()
   (owner-test-settings

@@ -232,8 +232,11 @@ Concrete defects, including failing regression tests, request changes and enter
 the bounded repair pass instead. An unchanged completed rejection resumes with
 its saved findings if a repair remains. A second task repair requires a changed
 tree and independently reviewed progress on blockers, feedback items, or existing cases. In automatic mode, new verification evidence can keep a repair running beyond
-the usual limit. The log records why the planner expects the next repair to help. After final recovery stops,
-`r` retries it while preserving completed and skipped tasks. If selected feedback
+the usual limit. The recovery supervisor tests hypotheses in a disposable checkout and hands a
+demonstrated improvement to the fixer. Owner settings let you override its
+inherited task check model. The generated execution diagram records the evidence,
+handoff and outcome. Press `r` to investigate an eligible saved technical stop.
+After two inconclusive turns Owner holds the task and shows the diagnosis. If selected feedback
 changed, inspect it and use `p` to replan and resume.
 Other operations retain explicit completion and stopped/error messages.
 
@@ -303,7 +306,7 @@ repair preserves each retained case. Owner requests a corrected plan when an
 expectation conflicts, before sending the repair to the fixer. Independent review
 can correct a generated expectation by quoting the original requirement and
 rechecking the same candidate. When all tasks are complete and combined
-recovery paused, `r` retries final verification.
+recovery pauses, the Next line indicates whether `r` can investigate or retry final verification.
 
 For a new `f`, a clean owner worktree that is behind GitHub fast-forwards to the
 fetched PR commit before planning. The progress log shows the update, and the new

@@ -1,7 +1,9 @@
 """Render new-session execution traces without reconstructing workflow history."""
 import html
+import os
 import re
 from pathlib import Path
+from urllib.parse import quote
 
 from .common import ApiError, atomic_json, read_json, digest
 from .storage import atomic_bytes
@@ -9,6 +11,10 @@ from . import session_trace, usage
 
 
 def category(role):
+    if role == 'recovery/investigation':
+        return 'Recovery investigation'
+    if role == 'recovery/probe':
+        return 'Recovery experiment'
     if role == 'contributions':
         return 'Discussion matching'
     if role == 'followup':
@@ -43,19 +49,26 @@ def safe(value, limit=1200, *, remote_url=False):
 
 def graph(data, *, compact, limit=None):
     groups, mapping = {}, {}
+    recovery_epoch = 0
     for row in data['activities']:
         if not row.get('stage'):
             continue
+        if row['role'].startswith(('control/recovery_', 'recovery/')):
+            recovery_epoch += 1
         context = row.get('context', {})
-        if compact and not row['role'].startswith('control/'):
+        if compact and not row['role'].startswith(('control/', 'recovery/')):
             kind = ('Planning' if row['role'].startswith('planning') else
                     'Acceptance review' if row['category'] in ('Review', 'Synthesis') else row['category'])
             if data.get('review'):
                 kind = row['role'] if row['category'] == 'Review' else row['category']
-            key = (kind, context.get('batch'), context.get('cycle'), row.get('group_epoch', 0))
+            key = (kind, context.get('batch'), context.get('cycle'), row.get('group_epoch', 0), recovery_epoch)
             label = kind + (f" · cycle {context['cycle']}" if context.get('cycle') is not None else '')
         else:
             key, label = row['id'], row['role']
+            if label.startswith('control/recovery_'):
+                label = 'Recovery ' + label[len('control/recovery_'):].replace('_', ' ')
+            elif label.startswith('recovery/'):
+                label = row['category']
         if key not in groups:
             groups[key] = dict(id='n' + str(len(groups)), label=label, seconds=0, outcome='', sequences=[], choices=set())
         group = groups[key]
@@ -122,7 +135,7 @@ def saved_summary(fields):
         return fields
 
 
-def render(data, bounded=False):
+def render(data, bounded=False, directory=None):
     rows = data['activities']
     totals = {}
     for row in rows:
@@ -173,7 +186,11 @@ def render(data, bounded=False):
         lines = [heading, '', f"{choice}; {duration}; tokens: {token_text([row])}.", '']
         if row.get('reused_from'):
             lines += [f"Reuses stage {data['stage_numbers'].get(row['reused_from'], 'unknown')}; no new model usage.", '']
-        if row.get('summary'):
+        if not bounded and row.get('recovery_artifact'):
+            path = row['recovery_artifact']
+            link = quote(os.path.relpath(path, directory) if directory else path)
+            lines += [f"[Local evidence]({link}) · SHA-256 `{row['artifact_hash']}`", '']
+        if row.get('summary') and (not bounded or row['role'] != 'recovery/probe'):
             lines += [safe(row['summary']), '']
         if bounded and len('\n'.join(text + lines)) > 29000:
             text += ['Further details omitted; the local report retains all records.', '']
@@ -220,13 +237,15 @@ def report_data(trace, calls, *, outcome='unknown', shared_ledger=False):
         if not stage.get('call_ids'):
             if stage['status'] == 'reused':
                 tokens, token_status = 0, 'reused'
-            elif stage['role'].startswith('control/'):
+            elif stage['role'].startswith('control/') or stage['role'] == 'recovery/probe':
                 token_status = 'not_applicable'
         rows.append(dict(id=stage['id'], sequence=stage['sequence'], stage=True, role=stage['role'],
             category=category(stage['role']), status=('reused: ' + stage['outcome']) if stage['status'] == 'reused' else stage['outcome'], context=stage.get('context', {}),
             provider=str(choice.get('provider', 'controller')), model=str(choice.get('model', 'none')), effort=str(choice.get('effort', 'none')),
             seconds=seconds, duration_known='seconds' in stage and stage.get('timing_coverage') != 'unknown', tokens=tokens, token_status=token_status, invocation=stage['invocation'],
             summary=stage.get('summary', '') + ((' Reused from report ' + stage['external_source']['report'] + ', stage ' + stage['external_source']['stage'] + '.') if stage.get('external_source') else ''), reused_from=stage.get('reused_from')))
+        if stage['role'].startswith('recovery/') and stage.get('artifact_hash'):
+            rows[-1].update(recovery_artifact=stage['artifact'], artifact_hash=stage['artifact_hash'])
     # Unassigned calls (e.g. authentication probes) are accounting observations,
     # never inferred workflow stages or dependency edges.
     for execution in trace['executions']:
@@ -266,7 +285,7 @@ def write_report(output, data):
     output.mkdir(exist_ok=True, mode=0o700)
     atomic_json(output / 'session.json', data)
     path = output / 'session.md'
-    atomic_bytes(path, render(data).encode())
+    atomic_bytes(path, render(data, directory=output).encode())
     return {'report_kind': report_title(data), 'processing_seconds': sum(r['seconds'] for r in data['activities']),
             'report_path': str(path), 'report_data_path': str(output / 'session.json')}, render(data, bounded=True)
 
