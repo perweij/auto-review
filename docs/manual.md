@@ -614,7 +614,10 @@ original requirements or a second proposed revision to the same case need a deci
 A new observed result that rules out a prediction can earn another investigation.
 After two consecutive inconclusive turns, Owner saves the diagnosis and holds
 the task. It can continue independent tasks. Each investigation and its paired
-replays share five minutes of active time. Verification profile preparation has
+replays share five minutes of active time. If the supervisor returns a valid
+proposal at that deadline, the controller gets one five-minute allowance to replay
+the saved proposal. An interrupted supervisor call still counts toward elapsed time and leaves
+the inconclusive-experiment count unchanged. Verification profile preparation has
 its own timeout. The optional Owner setting `recovery_limit_seconds` caps total
 batch recovery time including preparation. If the limit causes a pause, raising
 or removing it allows the next resume to continue the saved investigation.

@@ -457,6 +457,13 @@ class OwnerFinalReviewSettingsTest(unittest.TestCase):
         self.assertTrue(effective['recovery']['inherited'])
         explicit = dict(value, recovery=dict(value['review']))
         self.assertEqual(explicit, owner_state.validate_settings(owner_state.effective_settings(explicit)))
+        for saved in (value, explicit):
+            edited = owner_state.effective_settings(saved)
+            edited['review']['model'] = 'updated-task-check'
+            stored = owner_state.validate_settings(edited)
+            self.assertEqual('recovery' in saved, 'recovery' in stored)
+            self.assertEqual(saved.get('recovery', edited['review'])['model'],
+                             owner_state.effective_settings(stored)['recovery']['model'])
 
 
 class OwnerPreflightTest(unittest.TestCase):

@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 
 import test_owner as fixtures
-from pr_review import owner_experiments, owner_git, owner_recovery
+from pr_review import owner_experiments, owner_git, owner_recovery, session_trace
 from pr_review.common import ApiError
 from pr_review.owner_state import OwnerSession
 from pr_review.storage import write_json
@@ -67,6 +67,107 @@ class SupervisionTest(unittest.TestCase):
         self.assertFalse(any('supervision' in t for t in [batch, *batch['tasks']]))
         report = json.loads(Path(batch['execution_report']['report_data_path']).read_text())
         self.assertFalse(any('recovery/' in row['role'] for row in report['activities']))
+
+    def test_invalid_final_review_marks_acceptance_and_its_stop_edge(self):
+        from pr_review.review_engine import Result
+        def malformed(session, state, batch, keys, data):
+            artifact = session.path / 'invalid-acceptance.json'
+            write_json(artifact, {'outcomes': []})
+            with session_trace.stage('acceptance', inputs=[batch['trace_candidate']]) as handle:
+                session_trace.complete(handle, {'assessment': 'passed'}, artifact)
+            return Result({'assessment': 'passed'}, 'completed', artifact), {'outcomes': []}
+        with patch('pr_review.acceptance.review_owner', side_effect=malformed), self.assertRaises(ApiError):
+            self.f.fix(auto_commit=True)
+        batch = self.f.request('owner-read')['batches'][-1]
+        journal = json.loads((Path(self.f.path) / 'batch-reports' / batch['id'] / 'execution-trace.json').read_text())
+        stages = {s['role']: s for s in journal['stages']}
+        self.assertEqual('completed', stages['control/candidate_review']['status'])
+        self.assertEqual('invalid_result', stages['acceptance']['outcome'])
+        self.assertEqual([stages['acceptance']['id']], stages['control/stopped/invalid_result']['inputs'])
+
+    def incomplete_fix(self, *, clarify=False, answer=None):
+        roles = []
+        def model(session, state, batch, role, data):
+            roles.append(role)
+            if role == 'supervisor':
+                self.assertEqual(1, roles.count(role))
+                return answer(data) if answer else proposal()
+            result = self.f.model(session, state, batch, role, data)
+            if role == 'fix':
+                result.update(complete=False, case_results=[], blocking=['Wrong output'])
+                if data.get('supervision_probes'):
+                    Path(state['worktree'], 'source.txt').write_text('recovered\n')
+                    batch['checkpoint'] = owner_git.checkpoint(session, state, 'repair awaiting replay')
+                    result.update(blocking=[], summary='Could not run verification')
+                    if clarify:
+                        result['outcomes'][0].update(status='clarify', evidence='Which output is required?')
+            elif role == 'review' and 'task' in data:
+                self.assertEqual('reviewing', batch['tasks'][0]['supervision']['phase'])
+                self.assertEqual(['pass'], [r['status'] for r in data['recovery_evidence']])
+            return result
+        with patch('pr_review.owner_providers.invoke', side_effect=model):
+            return self.f.fix(auto_commit=True)['batches'][-1], roles
+
+    def test_incomplete_supervised_fixer_is_replayed_before_review(self):
+        batch, roles = self.incomplete_fix()
+        self.assertEqual('ready', batch['status'])
+        self.assertEqual(['plan', 'fix', 'supervisor', 'fix', 'review', 'review'], roles)
+
+    def test_supervised_fixer_clarification_reaches_operator(self):
+        batch, roles = self.incomplete_fix(clarify=True)
+        self.assertEqual(['plan', 'fix', 'supervisor', 'fix'], roles)
+        self.assertEqual('paused', batch['status'])
+        self.assertIn('Which output is required?', batch['recovery_stop'])
+
+    def test_deadline_saves_implementation_proposal_and_resume_keeps_its_evidence(self):
+        def at_deadline(data):
+            data['budget'].deadline = 0
+            return proposal()
+        batch, _ = self.incomplete_fix(answer=at_deadline)
+        task = batch['tasks'][0]
+        ep = task['supervision']
+        self.assertEqual('recovery_budget', ep['paused_for'])
+        self.assertTrue(ep['turns'][0]['proposal_hash'])
+        self.assertFalse(ep['receipts'])
+        session = OwnerSession({'session': self.f.path})
+        state = session.load()
+        saved = state['batches'][-1]['tasks'][0]
+        saved['review'] = dict(saved['implementation'], blocking=['Earlier review blocker'])
+        session.save(state)
+        resumed = self.drive(batch_id=batch['id'], answer=lambda: self.fail('Repeated a completed supervisor call'))
+        self.assertEqual('ready', resumed['status'])
+        after = resumed['tasks'][0]['supervision']
+        self.assertEqual(ep['evidence'], after['evidence'])
+        self.assertEqual(1, len(after['turns']))
+
+    def test_active_deadline_replays_valid_proposal_without_another_model_call(self):
+        def at_deadline():
+            self.supervisors[-1]['budget'].active_deadline = owner_recovery.time.monotonic()
+            return proposal()
+        batch = self.drive(answer=at_deadline)
+        self.assertEqual('ready', batch['status'])
+        self.assertEqual(1, len(self.supervisors))
+        turn, = batch['tasks'][0]['supervision']['turns']
+        self.assertIn('replay_offset_seconds', turn)
+
+    def test_interrupted_supervisor_does_not_consume_a_no_progress_attempt(self):
+        def interrupted():
+            raise ApiError('cancelled', 'Cancelled before a response')
+        with self.assertRaises(ApiError):
+            self.drive(answer=interrupted)
+        batch = self.f.request('owner-read')['batches'][-1]
+        self.assertEqual('interrupted', batch['tasks'][0]['supervision']['turns'][0]['status'])
+        # A hard process exit would have left only the pre-dispatch record on disk.
+        session = OwnerSession({'session': self.f.path})
+        state = session.load()
+        turn = state['batches'][-1]['tasks'][0]['supervision']['turns'][0]
+        turn.update(status='pending')
+        turn.pop('outcome')
+        session.save(state)
+        resumed = self.drive(batch_id=batch['id'], answer=lambda: proposal(''))
+        ep = resumed['tasks'][0]['supervision']
+        self.assertEqual(['interrupted', 'completed', 'completed'], [turn['status'] for turn in ep['turns']])
+        self.assertEqual(2, ep['inconclusive'])
 
     def test_individual_recovery_gate_and_report(self):
         batch = self.drive()

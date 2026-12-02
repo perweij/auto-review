@@ -1335,6 +1335,17 @@
      (should (equal "low" (alist-get 'effort (alist-get 'recovery saved))))
      (should (equal "medium" (alist-get 'effort (alist-get 'review saved)))))))
 
+(ert-deftest owner/settings-recovery-changes-are-compatible-with-resume ()
+  (owner-test-settings
+   (let ((saved (copy-tree magit-auto-review-owner-settings--draft)))
+     (magit-auto-review-owner-settings--set 'recovery_effort "low")
+     (setf (alist-get 'recovery_limit_seconds magit-auto-review-owner-settings--draft) 60)
+     (should (string-match-p "can change on resume"
+                             (magit-auto-review-owner-settings--batch-hint magit-auto-review-owner-settings--draft saved)))
+     (magit-auto-review-owner-settings--set 'review_effort "medium")
+     (should (string-match-p "restore saved settings"
+                             (magit-auto-review-owner-settings--batch-hint magit-auto-review-owner-settings--draft saved))))))
+
 (ert-deftest owner/settings-final-choices-round-trip-and-slots-are-independent ()
   (owner-test-settings
    (magit-auto-review-owner-settings-toggle)

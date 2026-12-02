@@ -308,10 +308,16 @@ def reconcile_cases(batch, target, report, data):
 
 def implementation_ready(session, state, batch, task):
     report = task["implementation"]
-    if task.get('supervision', {}).get('phase') == 'gate' and not any(o['status'] == 'clarify' for o in report['outcomes']):
-        # The controller checks the actual candidate, including a fix the implementer could not verify.
-        return True
-    while automatic(batch) and (not report['complete'] or any(o['status'] == 'clarify' for o in report['outcomes'])):
+    while automatic(batch):
+        clarify = any(o['status'] == 'clarify' for o in report['outcomes'])
+        if task.get('supervision', {}).get('phase') == 'gate':
+            if clarify:
+                task['status'] = 'needs_attention'
+                return owner_recovery.stop(session, state, batch, task, diagnosis(report))
+            # Replay the demonstrated controls even when the fixer could not verify its own change.
+            return True
+        if report['complete'] and not clarify:
+            break
         data = context(session, state, batch, task['items'], task['before']['tree'])
         data.update(task={k: task[k] for k in ('id', 'rationale', 'expected')},
                     verification_cases=owner_contracts.task_cases(task), implementation_report=report)
@@ -913,17 +919,21 @@ def final_review(session, state, batch):
             batch['trace_candidate'] = session_trace.decision('candidate_review',
                 sources=[batch.get('trace_candidate'), *[t.get('trace_result') for t in batch['tasks'] if t['status'] == 'complete']],
                 key=batch['checkpoint']['tree'])
-        _, review = acceptance.review_owner(session, state, batch, keys, data)
-        review = validate_result(review, keys)
-        owner_contracts.bind(review, data["verification_cases"], batch["checkpoint"]["tree"])
-        if automatic(batch) and review.get('case_corrections'):
-            batch.update(review=review, review_tree=batch['checkpoint']['tree'])
-            if reconcile_cases(batch, batch, review, data):
-                session.save(state)
-                continue
-            if batch.get('recovery_stop'):
-                batch.update(status='paused', error=batch['recovery_stop'])
-                return
+        result, review = acceptance.review_owner(session, state, batch, keys, data)
+        try:
+            review = validate_result(review, keys)
+            owner_contracts.bind(review, data["verification_cases"], batch["checkpoint"]["tree"])
+            if automatic(batch) and review.get('case_corrections'):
+                batch.update(review=review, review_tree=batch['checkpoint']['tree'])
+                if reconcile_cases(batch, batch, review, data):
+                    session.save(state)
+                    continue
+                if batch.get('recovery_stop'):
+                    batch.update(status='paused', error=batch['recovery_stop'])
+                    return
+        except ApiError as exc:
+            session_trace.invalidate(session_trace.reference(result.artifact), exc)
+            raise
         if automatic(batch) and not batch.get('supervision'):
             review = converge(batch, review, data)
         owner_scope.remember_observations(batch, review)

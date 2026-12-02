@@ -527,7 +527,10 @@ Completed and skipped tasks are preserved. Changed feedback requires explicit
 replanning. The generated Owner execution report includes the observed recovery
 decisions and their dependencies. Probe receipts record commands, exit status
 and the exact candidate. Reused evidence consumes no additional model tokens.
-Resume keeps the original baseline and, once model work starts, settings; changed HEAD requires
+Resume keeps the original baseline and, once model work starts, the implementation and
+review settings. The recovery override and time limit can change for future work.
+When editing an effective settings view, keep `recovery.inherited: true` to follow the
+task-check model, or remove that marker to save an explicit recovery choice. Changed HEAD requires
 reconciliation and a new batch. Commit-only recovery instead recognizes its own
 recorded sequence. Unstaging code is a human operation. Integrity
 failures persist across retries until explicit adoption; records are retained.

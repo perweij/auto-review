@@ -48,7 +48,7 @@ def validate_settings(value):
         result[role] = {key: require_text(choice.get(key), key) for key in ("provider", "model", "effort")}
         if any(v.startswith("-") or any(ord(c) < 32 for c in v) for v in result[role].values()):
             raise ApiError("invalid_request", "Invalid owner provider setting.")
-        if role == 'recovery' and choice.get('inherited') is True and result[role] == result['review']:
+        if role == 'recovery' and choice.get('inherited') is True:
             result.pop(role)
     if value.get("final_review") is not None:
         result["final_review"] = validate_final_review(value["final_review"])

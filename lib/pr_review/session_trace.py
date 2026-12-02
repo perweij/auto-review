@@ -178,6 +178,8 @@ def close(handle, error=None):
         status = 'interrupted' if error is None or getattr(error, 'code', '') == 'cancelled' or isinstance(error, KeyboardInterrupt) else 'failed'
         record.update(status=status, outcome=getattr(error, 'code', status), seconds=time.monotonic()-started, finished_at=now())
         journal['last_failed'] = record['id']
+        if isinstance(error, ApiError) and not getattr(error, 'trace_source', None):
+            error.trace_source = record['id']
         save(journal)
     _active.reset(token)
 
@@ -322,6 +324,8 @@ def invalidate(identity, error):
         return
     record = next((s for s in journal['data']['stages'] if s['id'] == identity), None)
     if record:
+        if isinstance(error, ApiError):
+            error.trace_source = identity
         record['validated_outcome'] = record['outcome']
         record.update(status='failed', outcome=getattr(error, 'code', 'integrity_failed'))
         journal['last_failed'] = identity

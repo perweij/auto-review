@@ -119,6 +119,14 @@
         (transient--pre-exit))
     (magit-auto-review--setup-exited)))
 
+(defun magit-auto-review-owner-settings--batch-hint (draft saved)
+  "Describe how DRAFT affects resuming the batch with SAVED settings."
+  (let ((recovery-setting (lambda (entry) (memq (car entry) '(recovery recovery_limit_seconds)))))
+    (cond ((equal draft saved) "matches saved settings")
+          ((equal (cl-remove-if recovery-setting draft) (cl-remove-if recovery-setting saved))
+           "recovery settings can change on resume")
+          (t "differs; restore saved settings before interactive resume"))))
+
 (defun magit-auto-review-owner-settings--children (_)
   "Build all role controls using the shared selector."
   (let ((keys '("f" "r" "v" "1" "2" "s")) rows)
@@ -145,9 +153,8 @@
       (push (format "%s metadata: %s" provider (alist-get (intern provider) magit-auto-review--setup-status)) rows))
     (when magit-auto-review-owner-settings--batch
       (push (format "Batch %s: %s" (alist-get 'id magit-auto-review-owner-settings--batch)
-                    (if (equal magit-auto-review-owner-settings--draft
-                               (alist-get 'settings magit-auto-review-owner-settings--batch))
-                        "matches saved settings" "differs; restore saved settings before interactive resume")) rows))
+                    (magit-auto-review-owner-settings--batch-hint
+                     magit-auto-review-owner-settings--draft (alist-get 'settings magit-auto-review-owner-settings--batch))) rows))
     (transient-parse-suffixes 'magit-auto-review-owner-settings-menu (nreverse rows))))
 
 (defun magit-auto-review-owner-settings--discard ()

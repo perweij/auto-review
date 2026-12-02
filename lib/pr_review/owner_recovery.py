@@ -249,19 +249,20 @@ def investigate(session, state, batch, target, data, tree, budget):
     if turn and turn['intent'] != intent:
         turn['status'] = 'superseded'
         turn = None
+    if turn and turn.get('dispatched') and not turn.get('proposal_hash'):
+        turn.update(status='interrupted', outcome='Supervisor call interrupted before a proposal was saved.')
+        turn = None
     if turn is None:
         turn = dict(id=uuid.uuid4().hex, tree=tree, intent=intent, choice=copy.deepcopy(choice), status='pending')
         turns.append(turn)
     required = obligations(ep['evidence'])
     dest = directory(session, batch, target) / turn['id']
     seal = dest / 'proposal.json'
-    budget.active_deadline -= turn.get('active_seconds', 0)
+    budget.active_deadline -= turn.get('active_seconds', 0) - turn.get('replay_offset_seconds', 0)
     if turn.get('proposal_hash'):
         value = sealed_proposal(session, batch, target, turn)
         ep['trace'] = trace.reuse('recovery/investigation', seal, {'status': 'proposal'}, inputs=[ep.get('trace')])
         return validate(value, data, required), turn
-    if turn.get('dispatched'):
-        raise ApiError('invalid_experiment', 'The interrupted investigation has no completed proposal.')
     budget.check()
     history = [{k: t[k] for k in ('id', 'tree', 'hypothesis', 'outcome', 'before', 'after') if k in t} for t in turns[:-1]]
     previous = [entry for group in target.get('previous_recoveries', []) for entry in group] + target.get('recovery_attempts', [])
@@ -290,13 +291,15 @@ def investigate(session, state, batch, target, data, tree, budget):
             subject = 'combined patch' if target is batch else f"task {target['id']}"
             emit('progress', message=f"Owner recovery · investigating {subject} · turn {len(turns)}")
             value = validate(owner_providers.invoke(session, state, batch, 'supervisor', context), data, required)
-            budget.check()
             write_json(seal, value)
             turn['proposal_hash'] = hash_file(seal)
+            session.save(state)
             ep['trace'] = trace.complete(handle, dict(status=value['action'], summary=value['hypothesis']), seal)
             return value, turn
     except ApiError as exc:
-        if exc.code in ('model_failed', 'unsupported_model', 'command_failed'):
+        if exc.code == 'cancelled' and not turn.get('proposal_hash'):
+            turn.update(status='interrupted', outcome=str(exc))
+        elif exc.code in ('model_failed', 'unsupported_model', 'command_failed'):
             # No technical conclusion was reached. An explicit resume may use corrected provider settings.
             turn.update(status='provider_failed', outcome=str(exc))
         raise
@@ -335,6 +338,7 @@ def supervise(session, state, batch, target, data, report):
             if value['action'] == 'stop':
                 turn.update(status='completed', outcome=value['focus'])
                 return stop(session, state, batch, target, value['focus'])
+            budget.check()
             for probe in value['probes']:
                 # A recorded command cannot earn coverage of a different blocker by relabeling its old result.
                 ep['controls'].setdefault(controls_key(probe), copy.deepcopy(probe))
@@ -408,7 +412,15 @@ def supervise(session, state, batch, target, data, report):
                 return stop(session, state, batch, target, str(exc), reason=exc.code)
             if exc.code not in ('invalid_experiment', 'recovery_timeout', 'output_limit'):
                 raise
-            ep['turns'][-1].update(status='inconclusive', outcome=str(exc))
+            turn = ep['turns'][-1]
+            if (exc.code == 'recovery_timeout' and turn.get('proposal_hash')
+                    and 'control_ids' not in turn and 'replay_offset_seconds' not in turn):
+                # Spend the next allowance on the sealed proposal, without another supervisor call.
+                turn['replay_offset_seconds'] = turn.get('active_seconds', 0)
+                decision(batch, ep, 'replay', 'Continuing controller checks from the saved proposal.')
+                session.save(state)
+                continue
+            turn.update(status='inconclusive', outcome=str(exc))
             ep['inconclusive'] += 1
             message = str(exc)
         ep['last_observation'] = message
@@ -484,8 +496,9 @@ def investigable_stops(batch, settings):
 def resume_stops(session, state, batch):
     targets = investigable_stops(batch, state['settings'])
     for target in targets:
-        report = target.get('review') or target.get('implementation')
-        ep = episode(session, state, batch, target, report)
+        ep = target.get('supervision')
+        if ep is None:
+            ep = episode(session, state, batch, target, target.get('review') or target.get('implementation'))
         was_budget = ep.pop('paused_for', None) == 'recovery_budget'
         ep['phase'] = ep.pop('resume_phase', 'investigating') if was_budget else 'investigating'
         if held_candidate := target.get('held_checkpoint'):

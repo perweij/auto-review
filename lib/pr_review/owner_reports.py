@@ -59,9 +59,11 @@ def execute(function, session, state, request):
             except BaseException as exc:
                 batch = operation.get('batch')
                 if batch:
-                    source = batch.get('trace_candidate') or trace.marked('acceptance_result')
-                    if getattr(exc, 'code', '') in ('invalid_result', 'integrity_failed'):
-                        trace.invalidate(source, exc)
+                    source = getattr(exc, 'trace_source', None)
+                    if not source:
+                        source = batch.get('trace_candidate') or trace.marked('acceptance_result')
+                        if getattr(exc, 'code', '') in ('invalid_result', 'integrity_failed'):
+                            trace.invalidate(source, exc)
                     trace.decision('stopped/' + getattr(exc, 'code', 'interrupted'), sources=[source], summary=str(exc))
                 raise
             else:
