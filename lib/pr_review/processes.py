@@ -177,8 +177,8 @@ class Result:
 
 def run(argv, *, cwd=None, env=None, input_bytes=b"", timeout=None, stdout_path=None,
         stderr_path=None, model_events=False, stage="", on_line=None, pass_fds=(), usage_call=None,
-        max_output_bytes=None, capture_files=False, progress_label=""):
-    """Run without a shell; log raw bytes while interpreting complete records."""
+        max_output_bytes=None, capture_files=False, progress_label="", complete_when=None):
+    """Run without a shell. A successful complete_when check ends the group and keeps its raw exit status."""
     if capture_files and (stdout_path is not None or stderr_path is not None or model_events or on_line or usage_call):
         raise ValueError('File capture is only for non-streaming metadata commands.')
     from .issue_resources import check as check_issue_resources, active as issue_resources_active
@@ -268,8 +268,11 @@ def run(argv, *, cwd=None, env=None, input_bytes=b"", timeout=None, stdout_path=
                 if capture_files and max_output_bytes is not None:
                     if sum(os.fstat(stream.fileno()).st_size for stream in capture.values()) > max_output_bytes:
                         raise ApiError("output_limit", "Process exceeded its output byte limit.")
-                if not stopped and timeout is not None and current - started >= timeout:
-                    reason = "timeout"
+                if not stopped:
+                    if complete_when and complete_when():
+                        reason = "submitted"
+                    elif timeout is not None and current - started >= timeout:
+                        reason = "timeout"
                 if reason and not stopped:
                     # Let an already completed provider retain its actual exit code.
                     try:
@@ -277,8 +280,11 @@ def run(argv, *, cwd=None, env=None, input_bytes=b"", timeout=None, stdout_path=
                     except subprocess.TimeoutExpired:
                         pass
                     if child.poll() is None:
-                        detail = "exceeded its time limit" if reason == "timeout" else "emitted a terminal error"
-                        emit("progress", message=f"Warning: {stage} {detail}; stopping the process.")
+                        if reason == "submitted":
+                            emit("progress", message=f"{stage} submitted its proposal. Ending the model call.")
+                        else:
+                            detail = "exceeded its time limit" if reason == "timeout" else "emitted a terminal error"
+                            emit("progress", message=f"Warning: {stage} {detail}; stopping the process.")
                         stop_group(child)
                     stopped = True
                     drain_deadline = time.monotonic() + 1
@@ -352,7 +358,10 @@ def run(argv, *, cwd=None, env=None, input_bytes=b"", timeout=None, stdout_path=
                     stream.seek(0)
                     captured[name].append(stream.read())
             code = 124 if reason == "timeout" else (raw_code if raw_code >= 0 else 128 - raw_code)
-            if reason and not code:
+            # A submission can arrive with process exit, or while draining at the deadline.
+            if reason == "submitted" or (complete_when and complete_when()):
+                reason, code = "submitted", 0
+            elif reason and not code:
                 code = 1
             completed_result = Result(code, b"".join(captured["stdout"]).decode("utf-8", errors="replace"),
                           b"".join(captured["stderr"]).decode("utf-8", errors="replace"),

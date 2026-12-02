@@ -69,6 +69,13 @@ def output_schema(role, keys, *, recovery=None):
     return schema
 
 
+def add_control_results(schema, dispute):
+    if dispute:
+        verdict = obj({'status': CASE_RESULTS['items']['properties']['status'], 'evidence': TEXT})
+        schema['properties']['control_results'] = obj({key: verdict for key in dispute['comparisons']})
+        schema['required'].append('control_results')
+
+
 def normalize_outcomes(report, keys):
     """Convert provider-keyed assessments to the saved Owner report format."""
     outcomes = report.get('outcomes') if isinstance(report, dict) else None
@@ -316,6 +323,7 @@ def _invoke(session, state, batch, role, context, failed_resume=None):
     direct_fix_location = scoped and context.get('request_fix_location', False)
     if scoped:
         owner_scope.extend_schema(shape, task_check=direct_fix_location)
+        add_control_results(shape, context.get('control_dispute'))
         shape['properties']['observations'] = STRINGS
         shape['required'].append('observations')
     write_json(schema, shape)

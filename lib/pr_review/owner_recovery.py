@@ -9,7 +9,7 @@ from .common import ApiError, digest, now, read_json
 from .events import emit
 from .storage import hash_file, write_json
 
-TURN_SECONDS = 300
+TURN_SECONDS = 15 * 60
 
 
 def eligible(batch, report, *, implementation=False):
@@ -28,6 +28,8 @@ def resumable(batch, target, settings=None):
             return False
         if ep.get('paused_for') == 'recovery_budget' and settings is not None:
             return remaining(settings, batch) > 0
+        if ep['phase'] == 'stopped' and ep.get('paused_for') == 'no_progress':
+            return bool(legacy_control_dispute(batch, target)) and remaining(settings or {}, batch) > 0
         return ep['phase'] in ('investigating', 'handoff', 'gate', 'reverify')
     report = target.get('review') or target.get('implementation')
     if not target.get('recovery_stop') or not eligible(batch, report, implementation=report is target.get('implementation')):
@@ -175,6 +177,74 @@ def controls_key(probe):
     return digest([probe['argv'], probe['stdin']])
 
 
+def protected_controls(ep):
+    return set(ep.get('protected_pass', [])).union(ep.get('required_pass', []))
+
+
+def reassessed(ep, tree):
+    return ep.get('reverified_tree') == tree or any(
+        t['tree'] == tree and t.get('independent_reassessment') for t in ep.get('turns', []))
+
+
+def legacy_control_dispute(batch, target):
+    """Offer the new investigation once for a saved, unchanged post-fixer measurement failure."""
+    ep = target['supervision']
+    tree = batch['checkpoint']['tree']
+    if (not ep.get('required_pass') or ep.get('control_investigation_tree') == tree or reassessed(ep, tree)
+            or (target.get('held_checkpoint') or {}).get('tree', tree) != tree):
+        return []
+    unresolved = []
+    for key in sorted(protected_controls(ep)):
+        obs = ep.get('observations', {}).get(key, {})
+        if (obs.get('tree') != tree or obs.get('patch') != digest('') or obs.get('unavailable_project')
+                or obs.get('status') not in ('pass', 'inconclusive')):
+            return []
+        if obs['status'] == 'inconclusive':
+            unresolved.append(key)
+    offered = {k for turn in ep['turns'] if turn['tree'] == tree for k in turn.get('inconclusive_protected_controls', [])}
+    return sorted(set(unresolved) - offered)
+
+
+def alternative_controls(ep, proposal, required):
+    """Bind the proposed comparisons to the original commands' recorded citations and coverage."""
+    protected = protected_controls(ep)
+    alternatives = {}
+    comparisons = proposal.get('comparisons', [])  # Proposals sealed before control disputes have no links.
+    if not isinstance(comparisons, list) or (comparisons and proposal['patch']):
+        raise ApiError('invalid_experiment', 'Supply control comparisons on the unchanged candidate.')
+    for pair in comparisons:
+        if not isinstance(pair, dict) or not all(isinstance(pair.get(k), str) for k in ('original', 'alternative')):
+            raise ApiError('invalid_experiment', 'Identify the original control and its alternative.')
+        key, identity = pair['original'], pair['alternative']
+        candidate = ep['controls'].get(identity)
+        if candidate is None:
+            matches = [p for p in proposal['probes'] if p['name'] == identity]
+            if len(matches) != 1:
+                raise ApiError('invalid_experiment', 'Identify the alternative by saved control ID or unique new probe name.')
+            identity = controls_key(matches[0])
+            candidate = ep['controls'].get(identity, matches[0])
+        original = ep['controls'].get(key)
+        if (key not in protected or not original or identity == key
+                or (original['reference'], original['quote']) != (candidate['reference'], candidate['quote'])
+                or not (required.keys() & original['covers']).issubset(candidate['covers'])):
+            raise ApiError('invalid_experiment', "The alternative must independently exercise the protected control's "
+                           'quoted requirement and current obligations: ' + key)
+        alternatives.setdefault(key, []).append(identity)
+    return alternatives
+
+
+def measured_alternatives(results, unresolved, alternatives, observations):
+    """Keep only pairings whose original is inconclusive and whose alternative actually passed."""
+    comparisons = {}
+    for key in sorted(unresolved):
+        if results[key] != 'inconclusive' or observations[key].get('unavailable_project'):
+            continue
+        passing = {alt for alt in alternatives.get(key, []) if results.get(alt) == 'pass'}
+        if passing:
+            comparisons[key] = sorted(passing)
+    return comparisons
+
+
 def observe(session, state, batch, target, tree, control_ids, patch='', *, budget):
     ep = target['supervision']
     root = directory(session, batch, target)
@@ -212,9 +282,22 @@ def review_evidence(target, tree):
     ep = target.get('supervision', {})
     if ep.get('phase') not in ('reviewing', 'verified'):
         return []
-    return [{**ep['controls'][key], **observation}
+    return [{**ep['controls'][key], **observation, 'control_id': key}
             for key, observation in ep.get('observations', {}).items()
             if key in ep.get('protected_pass', []) and observation['tree'] == tree and observation['patch'] == digest('')]
+
+
+def review_dispute(target, tree):
+    ep = target.get('supervision', {})
+    if ep.get('reverified_tree') == tree and ep.get('phase') in ('reviewing', 'verified'):
+        for turn in reversed(ep['turns']):
+            if turn['tree'] == tree and 'control_dispute' in turn:
+                return dict(turn['control_dispute'], instruction=(
+                    'Use the control IDs in recovery_evidence to compare each original measurement and its '
+                    'alternatives. Independently verify the original requirement and explain whether the '
+                    'alternatives exercise it. In structured assessments, record a status and concrete evidence '
+                    'in control_results under each original control ID. Report any observed mismatch as a defect and '
+                    'mark the assessment incomplete if the requirement cannot be verified.'))
 
 
 def recent_attempts(batch, tree, keys):
@@ -264,7 +347,8 @@ def investigate(session, state, batch, target, data, tree, budget):
         ep['trace'] = trace.reuse('recovery/investigation', seal, {'status': 'proposal'}, inputs=[ep.get('trace')])
         return validate(value, data, required), turn
     budget.check()
-    history = [{k: t[k] for k in ('id', 'tree', 'hypothesis', 'outcome', 'before', 'after') if k in t} for t in turns[:-1]]
+    history = [{k: t[k] for k in ('id', 'tree', 'hypothesis', 'outcome', 'before', 'after', 'measured_alternatives') if k in t}
+               for t in turns[:-1]]
     previous = [entry for group in target.get('previous_recoveries', []) for entry in group] + target.get('recovery_attempts', [])
     recent, comparisons = recent_attempts(batch, tree, {i['key'] for i in data['feedback']})
     if held_tree and held_tree != tree:
@@ -275,6 +359,11 @@ def investigate(session, state, batch, target, data, tree, budget):
                   prior_plans=[e.get('plan', {}).get('basis', 'Direct repair') for e in previous],
                   history=history, controls=ep['controls'], results=ep.get('observations', {}), latest_observation=ep.get('last_observation'),
                   current_candidate=tree, prior_candidate=held_tree, elapsed_seconds=int(ep['elapsed']))
+    inputs['inconclusive_protected_controls'] = sorted(k for k in protected_controls(ep)
+        if (obs := inputs['results'].get(k, {})).get('tree') == tree
+        and obs.get('patch') == digest('') and obs.get('status') == 'inconclusive')
+    if inputs['inconclusive_protected_controls']:
+        turn['inconclusive_protected_controls'] = inputs['inconclusive_protected_controls']
     if partial := ep.get('partial_proposal'):
         previous_turn = next(t for t in turns if t['id'] == partial)
         inputs['previous_experiment_patch'] = sealed_proposal(session, batch, target, previous_turn)['patch']
@@ -339,12 +428,14 @@ def supervise(session, state, batch, target, data, report):
                 turn.update(status='completed', outcome=value['focus'])
                 return stop(session, state, batch, target, value['focus'])
             budget.check()
+            required = obligations(report)
+            alternatives = alternative_controls(ep, value, required)
             for probe in value['probes']:
                 # A recorded command cannot earn coverage of a different blocker by relabeling its old result.
                 ep['controls'].setdefault(controls_key(probe), copy.deepcopy(probe))
-            required = obligations(report)
             proposed = {controls_key(probe) for probe in value['probes']}
-            protected = set(ep.get('protected_pass', []))
+            proposed.update(k for linked in alternatives.values() for k in linked)
+            protected = protected_controls(ep)
             observations = ep.get('observations', {})
             # Keep the replay set stable if interrupted between the baseline and patched runs.
             control_ids = turn.setdefault('control_ids', [
@@ -352,6 +443,7 @@ def supervise(session, state, batch, target, data, report):
                 if k in proposed or k in protected or (
                     not required.keys().isdisjoint(probe['covers']) and observations.get(k, {}).get('status') != 'inconclusive')
             ])
+            control_ids.extend(sorted(protected.difference(control_ids)))
             if not control_ids:
                 raise ApiError('invalid_experiment', 'The experiment supplied no replayable control.')
             held_tree = ep.get('investigate_tree')
@@ -373,7 +465,7 @@ def supervise(session, state, batch, target, data, report):
             if (gained and not missing and not regressed
                     and demonstrated not in ep.get('handoffs', [])):
                 ep.setdefault('handoffs', []).append(demonstrated)
-                ep.update(phase='handoff', handoff_tree=tree, required_pass=[k for k in after if after[k] == 'pass'],
+                ep.update(phase='handoff', handoff_tree=tree, inconclusive=0, required_pass=[k for k in after if after[k] == 'pass'],
                           focus=value['focus'], proposal=turn['id'])
                 turn['outcome'] = 'Improved ' + ', '.join(ep['controls'][k]['name'] for k in sorted(gained))
                 decision(batch, ep, 'handoff', turn['outcome'] + '. ' + value['focus'])
@@ -383,12 +475,28 @@ def supervise(session, state, batch, target, data, report):
                                   for p in value['probes'])
             reassess = (report.get('assessment') == 'incomplete' or 'fail' in held.values() or refuted_blocker)
             checks_passed = not missing if required else all(v == 'pass' for v in before.values())
-            if (report.get('assessment') and not value['patch'] and reassess and checks_passed and not regressed
-                    and ep.get('reverified_tree') != tree):
+            # A different measurement can justify review of a disputed control, never a passing verdict.
+            unresolved = {k for k in protected if before[k] != 'pass'}
+            comparisons = measured_alternatives(before, unresolved, alternatives, ep['observations']) if not value['patch'] else {}
+            if comparisons:
+                turn['measured_alternatives'] = comparisons
+            conflicting = any(result == 'fail' and (k in proposed or not required.keys().isdisjoint(ep['controls'][k]['covers']))
+                              for k, result in before.items())
+            gate_recovered = ep.get('control_investigation_tree') == tree and not unresolved and not conflicting
+            dispute_ready = bool(comparisons) and comparisons.keys() == unresolved and not conflicting
+            prior_assessment_refuted = report.get('assessment') and reassess and checks_passed and not regressed
+            if (not value['patch'] and not missing and not reassessed(ep, tree)
+                    and (dispute_ready or gate_recovered or prior_assessment_refuted)):
                 ep.pop('investigate_tree', None)
                 ep.update(phase='reverify', reverified_tree=tree)
-                turn['outcome'] = 'Focused replay supports independent reassessment on the unchanged tree.'
-                decision(batch, ep, 'reverify', 'Focused controls passed. Repeat independent verification on this candidate.')
+                turn['independent_reassessment'] = True
+                if comparisons:
+                    turn['control_dispute'] = dict(comparisons=comparisons, diagnosis=value['hypothesis'])
+                    turn['outcome'] = 'Independent review requested for inconclusive controls: ' + ', '.join(
+                        ep['controls'][k]['name'] for k in sorted(unresolved))
+                else:
+                    turn['outcome'] = 'Focused controls passed. Repeat independent verification on this candidate.'
+                decision(batch, ep, 'control_dispute' if comparisons else 'reverify', turn['outcome'])
                 session.save(state)
                 return True
             disproved = {p['reference'] + (' expected pass' if p['predicts_pass'] else ' expected fail')
@@ -403,6 +511,14 @@ def supervise(session, state, batch, target, data, report):
                 ep['refuted'].extend(sorted(novel))
                 ep['inconclusive'] = 0
                 message = 'Prediction disproved: ' + ', '.join(sorted(novel))
+            elif unresolved and all(before[k] == 'inconclusive' for k in unresolved) and not value['patch'] and not conflicting:
+                previously_measured = {k for t in ep['turns'][:-1] if t['tree'] == tree for k in t.get('measured_alternatives', {})}
+                ep['inconclusive'] = 0 if comparisons.keys() - previously_measured else ep['inconclusive'] + 1
+                message = 'Independent reassessment needs a passing alternative for each inconclusive protected control.'
+                if unmeasured := unresolved - comparisons.keys():
+                    message += ' Still unpaired: ' + ', '.join(sorted(unmeasured)) + '. Include earlier pairs by control ID.'
+                if missing:
+                    message += ' Missing passing coverage: ' + ', '.join(sorted(missing)) + '.'
             else:
                 ep['inconclusive'] += 1
                 message = 'No verified gain. ' + ', '.join(f"{ep['controls'][k]['name']}: {before[k]} to {after[k]}" for k in after)
@@ -469,10 +585,17 @@ def gate(session, state, batch, target):
         if exc.code not in ('recovery_timeout', 'recovery_budget', 'output_limit'):
             raise
         return stop(session, state, batch, target, str(exc), reason=exc.code)
-    missing = [ep['controls'][k]['name'] for k in ep['required_pass'] if results[k] != 'pass']
+    missing = [k for k in ep['required_pass'] if results[k] != 'pass']
     if missing:
-        ep['inconclusive'] += 1
-        decision(batch, ep, 'gate_failed', 'Fixer candidate failed the demonstrated controls: ' + ', '.join(missing))
+        names = ', '.join(ep['controls'][k]['name'] for k in missing)
+        if (all(results[k] == 'inconclusive' and not ep['observations'][k].get('unavailable_project') for k in missing)
+                and ep.get('control_investigation_tree') != tree):
+            ep['control_investigation_tree'] = tree
+            ep['inconclusive'] = 0
+            decision(batch, ep, 'gate_inconclusive', 'Investigate why these controls could not measure the fixer candidate: ' + names)
+        else:
+            ep['inconclusive'] += 1
+            decision(batch, ep, 'gate_failed', 'Fixer candidate failed the demonstrated controls: ' + names)
         ep['last_observation'] = ep['message']
         if ep['inconclusive'] >= 2:
             return stop(session, state, batch, target, ep['message'])
@@ -499,7 +622,11 @@ def resume_stops(session, state, batch):
         ep = target.get('supervision')
         if ep is None:
             ep = episode(session, state, batch, target, target.get('review') or target.get('implementation'))
-        was_budget = ep.pop('paused_for', None) == 'recovery_budget'
+        reason = ep.pop('paused_for', None)
+        if reason == 'no_progress':
+            ep['control_investigation_tree'] = batch['checkpoint']['tree']
+            ep['inconclusive'] = 0
+        was_budget = reason == 'recovery_budget'
         ep['phase'] = ep.pop('resume_phase', 'investigating') if was_budget else 'investigating'
         if held_candidate := target.get('held_checkpoint'):
             ep['held_tree'] = ep['investigate_tree'] = held_candidate['tree']

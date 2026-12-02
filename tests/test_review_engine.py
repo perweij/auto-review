@@ -24,6 +24,28 @@ CANDIDATE_COMMAND = review_workspace.CandidateReview.command
 
 
 class SlotTest(EngineFixture):
+    def test_disputed_controls_reopen_both_slots_and_require_independent_verdicts(self):
+        self.review()
+        self.data.update(recovery_evidence=[dict(control_id='original', status='inconclusive'),
+                                            dict(control_id='alternate', status='pass')],
+                         control_dispute=dict(comparisons={'original': ['alternate']}, diagnosis='Reader rejected the input.'))
+        with self.assertRaisesRegex(ApiError, 'independent verdict'):
+            self.review()
+        for slot in ('reviewer-1', 'reviewer-2'):
+            self.assertEqual(2, self.counts()[slot])
+            body = (self.workspace() / 'reviews' / (slot + '.md')).read_text()
+            self.assertIn('control_dispute.json', body)
+            self.assertIn('recovery_evidence.json', body)
+        verdict = json.loads(self.result_file.read_text())
+        verdict['control_results'] = {'original': dict(status='unavailable', evidence='Could not check the behavior.')}
+        self.result_file.write_text(json.dumps(verdict))
+        with self.assertRaisesRegex(ApiError, 'consistent independent evidence'):
+            self.review()
+        verdict['control_results']['original'] = dict(status='source_traced', evidence='Verified the original behavior in the file.')
+        self.result_file.write_text(json.dumps(verdict))
+        self.assertEqual(verdict['control_results'], self.review().value['control_results'])
+        self.assertEqual(2, self.counts()['reviewer-1'])
+
     def test_report_requires_full_endpoints_and_an_assessment(self):
         candidate = dict(baseline='a' * 40, sha='b' * 40)
         header = f"Reviewed comparison: {candidate['baseline']} {candidate['sha']}".encode()

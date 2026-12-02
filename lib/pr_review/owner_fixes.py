@@ -260,6 +260,8 @@ def review_scope(batch, target, data):
         return
     if evidence := owner_recovery.review_evidence(target, batch['checkpoint']['tree']):
         data['recovery_evidence'] = evidence
+        if dispute := owner_recovery.review_dispute(target, batch['checkpoint']['tree']):
+            data['control_dispute'] = dispute
     # Reuse the scheduled independent check. No extra model call to inspect cost.
     last = next((a for a in reversed(batch.get('attempts', [])) if a['role'] == 'fix' and a.get('status') == 'complete'
                  and a.get('after', {}).get('tree') == batch['checkpoint']['tree']), {})
@@ -654,7 +656,7 @@ def begin_verification_recovery(session, state, batch, target, review):
     if not owner_recovery.eligible(batch, review):
         return False
     ep = owner_recovery.episode(session, state, batch, target, review)
-    if ep.get('reverified_tree') == batch['checkpoint']['tree'] or ep['phase'] == 'stopped':
+    if owner_recovery.reassessed(ep, batch['checkpoint']['tree']) or ep['phase'] == 'stopped':
         return owner_recovery.stop(session, state, batch, target, target['recovery_stop'])
     target.pop('recovery_stop', None)
     ep['phase'] = 'investigating'
@@ -719,8 +721,9 @@ def task_review(session, state, batch, task, data):
         data = dict(data, previous_blockers=prior)
     for attempt in range(2):
         try:
-            report = owner_reports.invoke(session, state, batch, 'review', data)
-            return validate_result(report, task['items'])
+            report = validate_result(owner_reports.invoke(session, state, batch, 'review', data), task['items'])
+            owner_contracts.check_control_results(report, data.get('control_dispute'))
+            return report
         except ApiError as exc:
             correctable = exc.details.get('repair_scope') or (automatic(batch) and exc.details.get('outcome_coverage'))
             if attempt or not correctable:
@@ -797,6 +800,8 @@ def run_task(session, state, batch, task):
             task['status'] = 'needs_attention'
             return False
         review_scope(batch, task, data)
+        if data.get('control_dispute'):
+            saved_review = None
         if saved_review is not None and data.get('scope_check'):
             try:
                 owner_scope.validate(saved_review['repair_basis'], saved_review['blocking'], data['repair_scope'],

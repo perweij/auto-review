@@ -586,9 +586,10 @@ desired. Both CLI and Emacs use the configured provider login automatically.
 The supervisor works in a disposable checkout of the current candidate. When independent
 tasks have advanced the tree, it can compare the held task's earlier checkout and
 propose a repair against the tree containing the completed work. It cites the requirement, predicts
-a check's result and can propose a patch. The controller runs each check on the
-saved candidate and again with the proposed patch, using the batch's verification
-profile. A repair must improve a failing check and preserve earlier passing
+a check's result and can submit its patch and probes as soon as they are ready.
+An early submission ends the model call. The controller validates and saves the
+proposal, then runs each check on the saved candidate and again with the proposed
+patch using the batch's verification profile. A repair must improve a failing check and preserve earlier passing
 controls. Before a handoff, the passing probes must cover every reported blocker
 and every failed or unavailable retained case. A failed or inconclusive exploratory
 check stays in the investigation history. Once passing checks cover the requirements,
@@ -596,6 +597,19 @@ that exploratory result can be set aside. The fixer receives the demonstrated ch
 the actual result before independent review. An incomplete assessment can also
 be rechecked on the same tree after a focused probe succeeds. The existing final
 reviewers and synthesis still decide whether the batch is ready.
+
+If a previously passing control becomes inconclusive, the supervisor can explain
+why and propose a different measurement of the same quoted requirement. The
+controller retries the inconclusive check on the unchanged tree. It can reuse
+a saved passing result for an alternative already checked on that exact candidate
+under the same verification profile.
+When passing checks cover the outstanding obligations and every disputed control
+has a passing alternative, independent reviewers receive the commands, outputs
+and diagnosis. Acceptance requires an independent verdict and evidence for each
+disputed control. An observed
+regression still requires repair. Owner can request this reassessment once per
+candidate tree. An ordinary resume can also reopen an older technical stop
+whose saved results show this measurement problem on the current candidate.
 
 A repeated repair, or a fixer call lasting five minutes or more, prompts the next
 independent check to identify the supported scenario, cite its source and give
@@ -614,8 +628,8 @@ original requirements or a second proposed revision to the same case need a deci
 A new observed result that rules out a prediction can earn another investigation.
 After two consecutive inconclusive turns, Owner saves the diagnosis and holds
 the task. It can continue independent tasks. Each investigation and its paired
-replays share five minutes of active time. If the supervisor returns a valid
-proposal at that deadline, the controller gets one five-minute allowance to replay
+replays share 15 minutes of active time. If the supervisor returns a valid
+proposal at that deadline, the controller gets one 15-minute allowance to replay
 the saved proposal. An interrupted supervisor call still counts toward elapsed time and leaves
 the inconclusive-experiment count unchanged. Verification profile preparation has
 its own timeout. The optional Owner setting `recovery_limit_seconds` caps total

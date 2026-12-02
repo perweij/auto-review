@@ -546,7 +546,10 @@ class OwnerAdapter(AcceptanceAdapter):
         return copy.deepcopy(self.data.get('verification_cases', []))
 
     def reviewer_context(self):
-        return {**{k: self.data[k] for k in ('scope_check', 'formatting_requirement') if k in self.data},
+        fields = ['scope_check', 'formatting_requirement']
+        if self.data.get('control_dispute'):
+            fields += ['control_dispute', 'recovery_evidence']
+        return {**{k: self.data[k] for k in fields if k in self.data},
                 'selected_feedback': self.data['feedback'],
                 'approved_issue_plan': self.data.get('approved_issue_plan'),
                 'scope': self.data.get('scope', ''), 'repair_scope': owner_scope.contract(self.batch)}
@@ -571,6 +574,7 @@ class OwnerAdapter(AcceptanceAdapter):
 
     def synthesis_schema(self, run):
         schema = owner_scope.extend_schema(super().synthesis_schema(run))
+        owner_providers.add_control_results(schema, self.data.get('control_dispute'))
         schema['properties']['escalations'] = {'type': 'array', 'items': owner_providers.obj({
             'finding_id': owner_providers.TEXT, 'earlier_round': {'type': 'integer'},
             'earlier_finding_id': owner_providers.TEXT, 'new_evidence': owner_providers.TEXT})}
@@ -581,6 +585,9 @@ class OwnerAdapter(AcceptanceAdapter):
         if not isinstance(value, dict):
             raise ApiError('invalid_result', 'Expected an Owner review object.')
         original = dict(value)
+        if self.data.get('control_dispute'):
+            owner_contracts.check_control_results(value, self.data['control_dispute'])
+            original.pop('control_results')
         original.pop('case_corrections', None)
         rows = original.pop('repair_basis', None)
         escalations = original.pop('escalations', None)
@@ -721,6 +728,8 @@ def review_owner(session, state, batch, keys, data):
     projected = project_owner(result.value, list(keys))
     projected['repair_basis'] = result.value['repair_basis']
     projected['case_corrections'] = result.value.get('case_corrections', [])
+    if 'control_results' in result.value:
+        projected['control_results'] = result.value['control_results']
     projected['observations'] = [finding_text(f) for f in result.value['findings'] if not f['blocking']]
     return result, projected
 

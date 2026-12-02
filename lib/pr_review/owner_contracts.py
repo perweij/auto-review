@@ -142,6 +142,21 @@ def bind(report, required, tree):
     return report
 
 
+def check_control_results(report, dispute):
+    if not dispute:
+        return
+    results = report.get('control_results')
+    if not isinstance(results, dict) or results.keys() != dispute['comparisons'].keys():
+        raise ApiError('invalid_result', 'Record an independent verdict for every disputed control.', repair_scope=True)
+    passing = report.get('assessment') == 'passed' or (report.get('complete') and not report.get('blocking'))
+    for key, row in results.items():
+        if (not isinstance(row, dict) or row.get('status') not in ('tested', 'source_traced', 'failed', 'unavailable')
+                or not isinstance(row.get('evidence'), str) or not row['evidence'].strip()
+                or (passing and row['status'] in ('failed', 'unavailable'))):
+            raise ApiError('invalid_result', 'The assessment needs consistent independent evidence for control ' + key,
+                           repair_scope=True)
+
+
 def implementation(task, report, tree):
     """A fixer may add cases, never rewrite existing requirements during a repair."""
     previous = _definitions(task_cases(task), 'invalid_result')

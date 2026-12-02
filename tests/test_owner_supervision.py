@@ -257,6 +257,118 @@ class SupervisionTest(unittest.TestCase):
         self.assertNotIn('handoffs', ep)
         self.assertEqual('fail', ep['turns'][-1]['after'][owner_recovery.controls_key(guard)])
 
+    def measurement_change(self, *, combined=False, original_exit=2, link=True, batch_id=None, second_guard=False):
+        guard = dict(proposal()['probes'][0], name='Original reader', covers=[], predicts_pass=True,
+                     stdin="from pathlib import Path\nrows = Path('new.txt').read_text().splitlines()\n"
+                           f"raise SystemExit({original_exit} if len(rows) != 1 else int(not all(rows)))")
+        key = owner_recovery.controls_key(guard)
+        alternative = dict(guard, name='Read each record',
+                           stdin="from pathlib import Path\nrows = Path('new.txt').read_text().splitlines()\n"
+                                 "print(rows)\nraise SystemExit(int(not rows or not all(rows)))")
+        other = dict(guard, name='Original byte reader', stdin=guard['stdin'].replace('read_text()', 'read_bytes()'))
+        other_key = owner_recovery.controls_key(other)
+        def answer():
+            context = self.supervisors[-1]['input']
+            if key not in context['controls']:
+                value = proposal()
+                value['probes'].append(guard)
+                if second_guard:
+                    value['probes'].append(other)
+                return value
+            if original_exit == 2:
+                self.assertIn(key, context['inconclusive_protected_controls'])
+            identity = owner_recovery.controls_key(alternative)
+            saved = identity in context['controls']
+            links = [dict(original=key, alternative=identity if saved else alternative['name'])] if link else []
+            if second_guard and saved:
+                self.assertIn(other_key, context['latest_observation'])
+                links.append(dict(original=other_key, alternative=identity))
+            return dict(proposal(''), probes=[] if saved else [alternative],
+                        comparisons=links,
+                        hypothesis='The old reader only understands one record.')
+        original_model = self.f.model
+        def model(session, state, batch, role, data):
+            report = original_model(session, state, batch, role, data)
+            if role == 'fix' and data.get('supervision_probes'):
+                Path(state['worktree'], 'new.txt').write_text('first\nsecond\n')
+            if role == 'review' and data.get('control_dispute'):
+                pairs = {k: [owner_recovery.controls_key(alternative)] for k in ([key, other_key] if second_guard else [key])}
+                self.assertEqual(pairs, data['control_dispute']['comparisons'])
+                observed = {r['control_id']: r for r in data['recovery_evidence']}
+                self.assertEqual(('inconclusive', 2), (observed[key]['status'], observed[key]['exit_code']))
+                self.assertIn('second', observed[owner_recovery.controls_key(alternative)]['stdout'])
+                report['control_results'] = {k: dict(status='tested', evidence='Checked both records.') for k in pairs}
+            return report
+        with patch.object(self.f, 'model', side_effect=model):
+            return self.drive(combined=combined, answer=answer, batch_id=batch_id)
+
+    def test_inconclusive_guard_and_passing_alternative_reach_independent_task_review(self):
+        batch = self.measurement_change()
+        self.assertEqual('ready', batch['status'])
+        ep = batch['tasks'][0]['supervision']
+        self.assertEqual(2, len(self.supervisors))
+        self.assertEqual('verified', ep['phase'])
+        self.assertEqual(ep['reverified_tree'], self.review_trees[-1])
+        self.assertIn('control_results', batch['tasks'][0]['review'])
+        diagram = Path(batch['execution_report']['report_path']).read_text()
+        self.assertIn('Recovery gate inconclusive', diagram)
+        self.assertIn('Recovery control dispute', diagram)
+
+    def test_legacy_measurement_stop_resumes_once_and_preserves_history_on_combined_patch(self):
+        batch = self.measurement_change(combined=True, link=False)
+        self.assertEqual('paused', batch['status'])
+        session = OwnerSession({'session': self.f.path})
+        state = session.load()
+        saved = state['batches'][-1]
+        self.assertFalse(owner_recovery.investigable_stops(saved, state['settings']))
+        # Older episodes stored the observations and receipts, but no opportunity to dispute a control.
+        del saved['supervision']['control_investigation_tree']
+        for turn in saved['supervision']['turns']:
+            turn.pop('inconclusive_protected_controls', None)
+        session.save(state)
+        self.assertTrue(self.f.request('owner-read')['batches'][-1]['can_investigate_recovery'])
+        count = len(self.supervisors)
+        resumed = self.measurement_change(combined=True, batch_id=batch['id'])
+        self.assertEqual('ready', resumed['status'])
+        self.assertEqual(count + 1, len(self.supervisors))
+        self.assertEqual(saved['supervision']['turns'], resumed['supervision']['turns'][:-1])
+        self.assertEqual(batch['checkpoint']['tree'], resumed['final_tree'])
+        self.assertIn('control_results', resumed['review'])
+
+    def test_passing_alternative_cannot_override_a_protected_failure(self):
+        batch = self.measurement_change(combined=True, original_exit=1)
+        self.assertEqual('paused', batch['status'])
+        self.assertNotIn('reverified_tree', batch['supervision'])
+        self.assertFalse(batch['can_investigate_recovery'])
+        self.assertEqual(2, len(self.review_trees))
+
+    def test_partial_pairing_earns_a_turn_and_full_pairing_is_required_for_review(self):
+        batch = self.measurement_change(second_guard=True)
+        self.assertEqual('ready', batch['status'])
+        self.assertEqual(3, len(self.supervisors))
+        turns = batch['tasks'][0]['supervision']['turns']
+        self.assertEqual(1, len(turns[1]['measured_alternatives']))
+        self.assertEqual(2, len(turns[2]['control_dispute']['comparisons']))
+
+    def test_control_links_preserve_the_recorded_authority_and_coverage(self):
+        old = proposal()['probes'][0]
+        key = owner_recovery.controls_key(old)
+        alternative = dict(old, stdin="print('alternate')")
+        identity = owner_recovery.controls_key(alternative)
+        required = dict.fromkeys(old['covers'])
+        ep = dict(controls={key: old}, required_pass=[key])
+        value = dict(proposal(''), comparisons=[dict(original=key, alternative=alternative['name'])], probes=[alternative])
+        self.assertEqual({key: [identity]}, owner_recovery.alternative_controls(ep, value, required))
+        for changes in (dict(covers=[]), dict(reference='thread:T2'), dict(quote='different'), dict(stdin=old['stdin'])):
+            with self.subTest(changes=changes), self.assertRaises(ApiError):
+                owner_recovery.alternative_controls(ep, dict(value, probes=[dict(alternative, **changes)]), required)
+        ep['controls'][identity] = dict(alternative, covers=[])
+        with self.assertRaises(ApiError):
+            owner_recovery.alternative_controls(ep, value, required)
+        self.assertEqual({key: [identity]}, owner_recovery.measured_alternatives(
+            {key: 'inconclusive', identity: 'pass', 'other': 'inconclusive'},
+            {key, 'other'}, {key: [identity]}, {key: {}, 'other': {}}))
+
     def test_frozen_legacy_combined_stop_is_investigated_on_plain_resume(self):
         batch = self.drive(combined=True, answer=lambda: proposal(''))
         session = OwnerSession({'session': self.f.path})
@@ -396,6 +508,55 @@ print(json.dumps({'type': 'turn.completed'}))
         self.assertEqual('ready', batch['status'])
         self.assertEqual(1, len(self.supervisors))
         self.assertEqual('test-model', batch['tasks'][0]['supervision']['turns'][0]['choice']['model'])
+
+    def submit_during_call(self, provider, value):
+        session = OwnerSession({'session': self.f.path})
+        state = session.load()
+        choice = dict(provider=provider, model='test-model', effort='high')
+        state['settings']['recovery'] = choice
+        session.save(state)
+        binary = self.f.root / provider
+        finished = self.f.root / 'continued-after-submission'
+        binary.write_text("""#!/usr/bin/env python3
+import ast, re, sys, time
+from pathlib import Path
+prompt = sys.stdin.read()
+path = Path(ast.literal_eval(re.search(r'^    destination = Path\\((.*)\\)$', prompt, re.M)[1]))
+tmp = path.with_suffix('.tmp')
+tmp.write_text('{')
+time.sleep(0.2)
+tmp.write_text(%r)
+tmp.replace(path)
+time.sleep(6)
+Path(%r).touch()
+""" % (json.dumps(value), str(finished)))
+        binary.chmod(0o700)
+        with patch('pr_review.owner_providers.discover', return_value={'models': [dict(value='test-model', efforts=['high'])]}), patch.dict(
+                os.environ, {'PATH': str(self.f.root) + os.pathsep + os.environ['PATH'],
+                             'HOME': str(self.f.root), 'CODEX_HOME': str(self.f.root / 'codex-home'),
+                             'CLAUDE_CONFIG_DIR': str(self.f.root / 'claude-home')}):
+            batch = self.drive(answer=None)
+        self.assertFalse(finished.exists())
+        return batch
+
+    def test_codex_early_submission_is_sealed_and_replayed_before_provider_exit(self):
+        batch = self.submit_during_call('codex', proposal())
+        self.assertEqual('ready', batch['status'])
+        ep = batch['tasks'][0]['supervision']
+        turn, = ep['turns']
+        self.assertTrue(turn['proposal_hash'])
+        self.assertEqual(['fail'], list(turn['before'].values()))
+        self.assertEqual(['pass'], list(turn['after'].values()))
+        self.assertEqual('verified', ep['phase'])
+
+    def test_claude_early_submission_cannot_bypass_citation_check(self):
+        value = proposal()
+        value['probes'][0]['quote'] = 'Unrelated to the selected feedback.'
+        batch = self.submit_during_call('claude', value)
+        ep = batch['tasks'][0]['supervision']
+        self.assertEqual('paused', batch['status'])
+        self.assertIn('original citation', ep['last_observation'])
+        self.assertFalse(ep['receipts'])
 
     def test_reworded_negative_prediction_cannot_earn_unlimited_attempts(self):
         def answer():

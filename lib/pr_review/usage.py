@@ -310,7 +310,7 @@ class Call:
             self.record.update(duration_seconds=max(0, time.monotonic() - self.started),
                                finished_at=now(), status='completed' if result and not result.returncode else
                                'failed' if result else 'interrupted')
-            if not result or result.returncode or self.record.get('observation_incomplete'):
+            if not result or result.returncode or getattr(result, 'reason', '') == 'submitted' or self.record.get('observation_incomplete'):
                 if self.record['usage']:
                     self.record['coverage'] = 'partial'
             if result:

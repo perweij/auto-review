@@ -1,11 +1,13 @@
 """Disposable workspaces and controller replay for Owner recovery."""
 from contextlib import contextmanager
+import json
+import os
 from pathlib import Path
 import tempfile
 import time
 from types import SimpleNamespace
 
-from . import environment, isolation, owner_git, owner_providers, processes, providers, structured, usage
+from . import environment, isolation, owner_git, owner_providers, processes, providers, structured, test_evidence, usage
 from .common import ApiError, digest
 from .review_workspace import verify_live, record_integrity
 from .storage import atomic_bytes, write_json
@@ -14,7 +16,8 @@ TEXT = {'type': 'string'}
 PROBE = owner_providers.obj(dict(name=TEXT, reference=TEXT, quote=TEXT, argv=owner_providers.STRINGS,
                                  stdin=TEXT, covers=owner_providers.STRINGS, predicts_pass={'type': 'boolean'}))
 SCHEMA = owner_providers.obj(dict(action={'type': 'string', 'enum': ['experiment', 'stop']},
-                                  hypothesis=TEXT, focus=TEXT, patch=TEXT,
+                                  hypothesis=TEXT, focus=TEXT, patch=TEXT, comparisons={'type': 'array',
+                                      'items': owner_providers.obj(dict(original=TEXT, alternative=TEXT))},
                                   probes={'type': 'array', 'maxItems': 4, 'items': PROBE}))
 INSTRUCTIONS = """You supervise a stalled automatic code repair. The detached checkout is disposable.
 Use the selected requirements, previous attempts and their concrete observations to identify the cheapest
@@ -33,10 +36,16 @@ implementation patch (unified git diff relative to this checkout, excluding the 
 Each probe must run from the project root using argv and self-contained stdin, with no transient path.
 Exit 0 means the cited requirement holds, 1 means an observed behavioral mismatch, and 2 means inconclusive.
 Distinguish setup failures from a failed assertion. Quote the original requirement verbatim.
-List in covers the required_coverage IDs that each probe actually exercises. Exercise all reported
-blockers and failed or unavailable cases before requesting a fixer handoff. Preserve earlier passing controls.
+List in covers the required_coverage IDs that each probe actually exercises. Register probes for the reported
+blockers and failed or unavailable cases. Preserve earlier passing controls.
 Coverage and previously passing controls carry forward. To retry an inconclusive or purely exploratory
 probe, include it in the new experiment. New probes should distinguish genuinely different outcomes.
+If a protected check now returns inconclusive, inspect its command and output. If the measurement
+stopped working, explain why in hypothesis. For each disputed original control ID, give an alternative
+in comparisons that tests the same quoted requirement and obligations. Use a saved control ID or the
+unique name of a new probe in this proposal. Reuse an existing passing alternative by ID with no new
+probe when appropriate. Leave patch empty for these comparisons. Use an empty comparisons list on
+ordinary experiments. Independent reviewers will see both measurements.
 The controller replays the same probes on the unmodified candidate and with the patch. A demonstrated
 improvement must preserve passing controls. The normal fixer consumes the patch and focus as evidence,
 and independent review decides acceptance. Specify a focused handoff or the next discriminating check in focus.
@@ -148,15 +157,53 @@ def investigate(session, state, batch, context):
         scratch.mkdir(exist_ok=True)
         schema = directory / 'schema.json'
         write_json(schema, SCHEMA)
-        prompt, files = owner_providers.context_prompt(INSTRUCTIONS + '\n' + note + '\n', context['input'], directory)
+        submission = scratch / 'submitted-proposal.json'
+        handoff = f"""
+Submit as soon as you have a candidate patch and focused replayable probes. The controller runs the
+before-and-after checks. Leave broad regression suites, lint and final verification to the scheduled stages.
+To hand off during this call, build the response-schema object in Python as proposal. For a tracked
+change you can set proposal['patch'] from subprocess.check_output(['git', 'diff', '--binary', 'HEAD',
+'--', *changed_paths], text=True). Include any new files explicitly in the patch. From the disposable
+checkout, use this Python snippet to submit the complete object atomically.
+    import json
+    from pathlib import Path
+    destination = Path({str(submission)!r})
+    temporary = destination.with_suffix('.tmp')
+    temporary.write_text(json.dumps(proposal), encoding='utf-8')
+    temporary.replace(destination)
+This submits the proposal immediately and ends your call. You can also return the structured final response.
+"""
+        prompt, files = owner_providers.context_prompt(INSTRUCTIONS + handoff + note + '\n', context['input'], directory)
         atomic_bytes(directory / 'prompt.txt', prompt.encode())
         argv = owner_providers.argv(choice, runtime, 'fix', directory, schema)
-        if files and choice['provider'] == 'claude':
-            argv += ['--add-dir', str(files)]
+        if choice['provider'] == 'claude':
+            argv += ['--add-dir', str(scratch)]
+            if files:
+                argv += ['--add-dir', str(files)]
+        submitted = None
+
+        def submission_ready():
+            nonlocal submitted
+            if submitted is not None:
+                return True
+            if not os.path.lexists(submission):
+                return False
+            try:
+                # The rename is the provider's submission boundary. Snapshot its bytes before stopping it.
+                submitted = json.loads(test_evidence._read(scratch, submission.name, 4 * 1024 * 1024))
+                if not isinstance(submitted, dict):
+                    raise ValueError('Expected a proposal object.')
+            except (OSError, ValueError, RecursionError) as exc:
+                raise ApiError('invalid_experiment', f'Invalid early recovery submission: {exc}') from exc
+            return True
+
         timeout = min(budget.check(), runtime.model_timeout or float('inf'))
         result = processes.run(argv, cwd=cwd, env=env, input_bytes=prompt.encode(), timeout=timeout,
                                stage='owner-supervisor', model_events=True, stdout_path=directory / 'events.jsonl',
-                               stderr_path=directory / 'stderr.log', usage_call=usage.choice('owner/supervisor', choice))
+                               stderr_path=directory / 'stderr.log', usage_call=usage.choice('owner/supervisor', choice),
+                               complete_when=submission_ready)
+        if result.reason == 'submitted':
+            return submitted
         if result.reason == 'timeout':
             budget.check()
             raise ApiError('recovery_timeout', 'The supervisor turn reached its time limit.')
