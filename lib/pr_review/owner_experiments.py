@@ -37,7 +37,9 @@ Each probe must run from the project root using argv and self-contained stdin, w
 Exit 0 means the cited requirement holds, 1 means an observed behavioral mismatch, and 2 means inconclusive.
 Distinguish setup failures from a failed assertion. Quote the original requirement verbatim.
 List in covers the required_coverage IDs that each probe actually exercises. Register probes for the reported
-blockers and failed or unavailable cases. Preserve earlier passing controls.
+blockers and failed or unavailable cases. Start with the reported public path. When supported, include
+a nearby passing behavior and a distinct retained boundary or earlier counterexample for the fixer to
+check while it edits. Reuse earlier controls where possible. Preserve earlier passing controls.
 Coverage and previously passing controls carry forward. To retry an inconclusive or purely exploratory
 probe, include it in the new experiment. New probes should distinguish genuinely different outcomes.
 If a protected check now returns inconclusive, inspect its command and output. If the measurement
@@ -49,6 +51,12 @@ ordinary experiments. Independent reviewers will see both measurements.
 When independently_reviewed_comparisons is supplied, review already checked those requirements on
 the current tree. Focus the next patch on the outstanding blocker. The controller will replay the
 originals and alternatives and request fresh independent evidence on the fixer's actual candidate.
+When strategy_change is present, two checked repairs left the same supported requirement open.
+Explain the common cause across the supplied approaches and propose a materially different approach.
+For each recurring ID addressed in this experiment register a discriminating probe by name or saved control ID
+in strategy_change. Cover additional IDs in later experiments when needed. The probe must exercise the
+requirement on its supported public path. For a repair handoff it must fail on the rejected candidate
+and pass with the proposed patch. Preserve prior counterexamples and nearby passing behavior.
 The controller replays the same probes on the unmodified candidate and with the patch. A demonstrated
 improvement must preserve passing controls. The normal fixer consumes the patch and focus as evidence,
 and independent review decides acceptance. Specify a focused handoff or the next discriminating check in focus.
@@ -72,13 +80,14 @@ class Budget:
 
 
 @contextmanager
-def workspace(session, state, batch, tree, directory, budget, provider=None, patch='', project=None, comparisons=()):
+def workspace(session, state, batch, tree, directory, budget, provider=None, patch='', project=None, comparisons=(), fixer_snapshot=False):
     """The enclosing container supplies isolation. No experiment shares the live Git index or a remote."""
     budget.check()
     candidate = owner_git.review_commit(session, tree, batch['baseline'])
     base_ref = batch.get('baseline_ref') or owner_git.pin_commit(session, batch['baseline'])
-    live = SimpleNamespace(session=session, state=state, batch=batch, path=directory, candidate=batch['checkpoint'])
-    verify_live(live, 'before')
+    checked = {'tree': tree} if fixer_snapshot else batch['checkpoint']
+    live = SimpleNamespace(session=session, state=state, batch=batch, path=directory, candidate=checked)
+    verify_live(live, 'before', fixer_snapshot=fixer_snapshot)
     owner_git.trust(session, state, tree)
     prior = [owner_git.review_commit(session, item, batch['baseline']) for item in comparisons]
     refs = [*(p['ref'] for p in prior), candidate['ref'], base_ref, 'refs/heads/' + state['branch']]
@@ -141,7 +150,7 @@ def workspace(session, state, batch, tree, directory, budget, provider=None, pat
             message = 'Recovery changed a protected Owner ref; inspect the worktree before adopting.'
             record_integrity(session, state, batch, directory, message)
             raise ApiError('integrity_failed', message)
-        verify_live(live, 'after')
+        verify_live(live, 'after', fixer_snapshot=fixer_snapshot)
 
 
 def investigate(session, state, batch, context):
@@ -159,7 +168,11 @@ def investigate(session, state, batch, context):
         scratch = directory / 'scratch'
         scratch.mkdir(exist_ok=True)
         schema = directory / 'schema.json'
-        write_json(schema, SCHEMA)
+        shape = SCHEMA
+        if context['input'].get('strategy_change'):
+            strategy = owner_providers.obj({k: TEXT for k in ('requirement', 'common_cause', 'different_approach', 'discriminator')})
+            shape = owner_providers.obj({**SCHEMA['properties'], 'strategy_change': {'type': 'array', 'items': strategy}})
+        write_json(schema, shape)
         submission = scratch / 'submitted-proposal.json'
         handoff = f"""
 Submit as soon as you have a candidate patch and focused replayable probes. The controller runs the
@@ -213,11 +226,12 @@ This submits the proposal immediately and ends your call. You can also return th
         return structured.response(choice, result, directory, invalid_code='invalid_experiment')
 
 
-def replay(session, state, batch, tree, directory, probe, patch, budget):
+def replay(session, state, batch, tree, directory, probe, patch, budget, *, fixer_snapshot=False):
     """Run one registered control from a clean checkout and seal its observable result."""
     command = probe['argv']
     project = command[1] if command[0] == 'pr-review-check' and len(command) > 1 else None
-    with workspace(session, state, batch, tree, directory, budget, patch=patch, project=project) as (cwd, env, report, prep):
+    with workspace(session, state, batch, tree, directory, budget, patch=patch, project=project,
+                   fixer_snapshot=fixer_snapshot) as (cwd, env, report, prep):
         unavailable_project = None
         try:
             if project:

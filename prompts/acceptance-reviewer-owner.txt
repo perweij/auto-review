@@ -1,4 +1,10 @@
 This is a final verification of a local candidate, not of a GitHub pull request.
 The baseline is the base ref you were given. Assess the combined changes against
 the selected feedback and, when present, the approved issue plan found in these
-files of your private root (read all of them before judging):
+files of your private root listed below. Read them before judging.
+When repair_comparison is supplied, start with the diff since the rejected candidate.
+Replay its open counterexamples, the required observable behavior and nearby passing
+behaviors. Use requirement_history IDs to distinguish another example of an open
+defect from a separate defect or a regression introduced by the repair. A new
+blocker needs support from selected feedback, an original requirement or a material
+regression on an established caller. Keep speculative extensions in observations.

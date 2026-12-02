@@ -27,3 +27,13 @@ distinguish intentional changes from behavior that must be preserved. For
 configuration, representation, persistence or migration changes, check input
 boundaries, precedence, normalization round trips and resume behavior. Use passed
 only after independently verifying the candidate, including reported limitations.
+
+When requirement_history is present, group blocking finding IDs by underlying
+observable requirement in requirements. Cite its authority in each repair_basis.
+Different defects may cite the same sentence. Link each group to its stable prior_id
+when applicable. Classify it as continued, another_example, regression or new.
+Use null for a first occurrence. Account for each previously open ID in
+previous_dispositions with current evidence. Use unverified for a previously open
+requirement the current incomplete assessment could not measure. Use the
+repair_comparison and earlier counterexamples to focus rechecks. A newly discovered failure may block when it violates a supported
+requirement or demonstrates a material regression on an established caller.

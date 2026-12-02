@@ -13,7 +13,8 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from .common import ApiError, ROOT, digest, now
-from . import owner_citations, owner_scope, cache, isolation, owner_contracts, owner_providers, providers, review_engine, review_workspace, validation, test_evidence, review_history, owner_git
+from . import (cache, isolation, owner_citations, owner_contracts, owner_convergence, owner_git, owner_providers,
+               owner_recovery, owner_scope, providers, review_engine, review_history, review_workspace, test_evidence, validation)
 from .common import state_root
 from .processes import Cancelled
 from .storage import atomic_bytes, hash_bytes, json_bytes, write_json
@@ -538,6 +539,30 @@ class OwnerAdapter(AcceptanceAdapter):
     def __init__(self, session, state, batch, keys, data):
         super().__init__(session, state, batch)
         self._keys, self.data = list(keys), data
+        self.track_requirements = owner_convergence.enabled(batch)
+        self.followup = {}
+        self.generation = None
+        self.prior = None
+        if self.track_requirements:
+            self.generation = digest([batch.get('review_reruns'), batch.get('fingerprints'), self.cases(),
+                                      batch.get('environment_profile'), batch.get('settings', {}).get('final_review'),
+                                      data.get('control_dispute')])
+            self.prior = owner_convergence.prior_rounds(batch, tracking=True, generation=self.generation)
+            self.requirements = owner_convergence.history(self.prior)
+            # Rerunning synthesis on an unchanged candidate must preserve its independent reports.
+            end = len(self.prior)
+            while end and self.prior[end - 1]['tree'] == batch['checkpoint']['tree'] and 'requirements' in self.prior[end - 1]:
+                end -= 1
+            self.followup['requirement_history'] = self.requirements if end == len(self.prior) else owner_convergence.history(self.prior[:end])
+            if end:
+                last = self.prior[end - 1]
+                self.followup['repair_comparison'] = dict(previous_tree=last['tree'],
+                    diff=owner_git.diff(session, last['tree'], batch['checkpoint']['tree']),
+                    retained_cases=self.cases(), previously_verified=last.get('verified_cases', []))
+                if data.get('recovery_evidence') and not data.get('control_dispute'):
+                    self.followup['passing_controls'] = [
+                        {k: row[k] for k in ('control_id', 'name', 'quote', 'stdout') if k in row}
+                        for row in data['recovery_evidence'] if row['status'] == 'pass']
 
     def keys(self):
         return list(self._keys)
@@ -549,7 +574,7 @@ class OwnerAdapter(AcceptanceAdapter):
         fields = ['scope_check', 'formatting_requirement']
         if self.data.get('control_dispute'):
             fields += ['control_dispute', 'recovery_evidence']
-        return {**{k: self.data[k] for k in fields if k in self.data},
+        return {**self.followup, **{k: self.data[k] for k in fields if k in self.data},
                 'selected_feedback': self.data['feedback'],
                 'approved_issue_plan': self.data.get('approved_issue_plan'),
                 'scope': self.data.get('scope', ''), 'repair_scope': owner_scope.contract(self.batch)}
@@ -562,9 +587,10 @@ class OwnerAdapter(AcceptanceAdapter):
         implementer = [{'task': t['id'], 'rationale': t.get('rationale'), 'expected': t.get('expected'),
                         'implementation': {k: t.get('implementation', {}).get(k) for k in ('summary', 'checks', 'outcomes')}}
                        for t in self.data.get('completed_tasks', [])]
-        return {**{k: self.data[k] for k in ('disputed_implementation', 'case_reconciliations', 'recovery_evidence') if k in self.data},
+        return {**({'requirement_history': self.requirements} if self.track_requirements else {}),
+                **{k: self.data[k] for k in ('disputed_implementation', 'case_reconciliations', 'recovery_evidence') if k in self.data},
                 'verification_cases': self.cases(), 'implementer_reports': implementer, 'earlier_findings': earlier,
-                'earlier_rounds': earlier_rounds(self.batch)}
+                'earlier_rounds': earlier_rounds(self.batch, self.prior)}
 
     def volatile_context(self):
         return self.data.get('previous_incomplete_review')
@@ -574,6 +600,10 @@ class OwnerAdapter(AcceptanceAdapter):
 
     def synthesis_schema(self, run):
         schema = owner_scope.extend_schema(super().synthesis_schema(run))
+        if self.track_requirements:
+            fields = owner_convergence.schema_fields()
+            schema['properties'].update(fields)
+            schema['required'].extend(fields)
         owner_providers.add_control_results(schema, self.data.get('control_dispute'))
         schema['properties']['escalations'] = {'type': 'array', 'items': owner_providers.obj({
             'finding_id': owner_providers.TEXT, 'earlier_round': {'type': 'integer'},
@@ -591,15 +621,21 @@ class OwnerAdapter(AcceptanceAdapter):
         original.pop('case_corrections', None)
         rows = original.pop('repair_basis', None)
         escalations = original.pop('escalations', None)
+        if self.track_requirements:
+            for field in owner_convergence.schema_fields():
+                original.pop(field, None)
         result = super().validate(run, original, new=new)
+        if self.track_requirements:
+            owner_convergence.validate(value, self.requirements)
         blockers = blocking_findings(original)
         if any(f['validity'] == 'UNVERIFIED' for f in blockers):
             raise ApiError('invalid_result', 'A repair requires confirmed or source-traced behavior.')
         owner_scope.validate(rows, [f['id'] for f in blockers],
                              owner_scope.contract(self.batch), self.keys(), require_reproducer=new)
         owner_contracts.corrections(value, self.data)
-        validate_escalations(escalations, blockers, earlier_rounds(self.batch))
-        owner_scope.check_repeat_scope(rows, self.data)
+        validate_escalations(escalations, blockers, earlier_rounds(self.batch, self.prior))
+        scope_data = dict(self.data, scope_check=True) if self.prior else self.data
+        owner_scope.check_repeat_scope(rows, scope_data)
         return result
 
     def validate_new(self, run, value, *, allow_correction):
@@ -679,10 +715,13 @@ def review_issue(session, state, batch, specification):
     return result, project_issue(value)
 
 
-def earlier_rounds(batch):
+def earlier_rounds(batch, prior=None):
     """Each earlier final review's findings and their classification, oldest first."""
-    tree = batch['checkpoint']['tree']
-    return [r for r in copy.deepcopy(batch.get('final_review_rounds', [])) if r['tree'] != tree]
+    if prior is None:
+        tree = batch['checkpoint']['tree']
+        prior = [r for r in batch.get('final_review_rounds', []) if r['tree'] != tree]
+    return [{k: copy.deepcopy(r[k]) for k in ('round', 'tree', 'assessment', 'findings', 'escalations') if k in r}
+            for r in prior]
 
 
 def validate_escalations(rows, blockers, rounds):
@@ -709,23 +748,36 @@ def validate_escalations(rows, blockers, rounds):
         seen.add(row['finding_id'])
 
 
-def record_final_round(batch, value):
+def record_final_round(batch, value, generation=None):
     """Keep this round's classification for later rounds; a resumed round replaces itself."""
-    rounds = [r for r in batch.get('final_review_rounds', []) if r['tree'] != batch['checkpoint']['tree']]
+    rounds = list(owner_convergence.prior_rounds(batch, tracking='requirements' in value, generation=generation))
     rounds.append({'round': max((r['round'] for r in rounds), default=0) + 1, 'tree': batch['checkpoint']['tree'], 'assessment': value['assessment'],
                    'findings': [{'id': f['id'], 'title': f['title'], 'severity': f.get('severity'),
                                  'blocking': bool(f.get('blocking')), 'evidence': f['evidence'][:1000]}
                                 for f in value['findings']],
                    'escalations': copy.deepcopy(value.get('escalations', []))})
+    if 'requirements' in value:
+        rounds[-1]['generation'] = generation
+        rounds[-1]['attempt_count'] = len(batch.get('attempts', []))
+        rounds[-1]['verified_cases'] = [dict(id=r['id'], status=r['status'], evidence=r['evidence'])
+                                        for r in value['case_results'] if r['status'] in ('tested', 'source_traced')]
+        owner_convergence.record(batch, rounds[-1], value, rounds[-2] if len(rounds) > 1 else None)
     batch['final_review_rounds'] = rounds
 
 
 def review_owner(session, state, batch, keys, data):
     """Final verification of the combined Owner fixes, projected to an Owner review."""
-    result = execute(session, state, batch, OwnerAdapter(session, state, batch, keys, data), role='final_review')
-    record_final_round(batch, result.value)
+    adapter = OwnerAdapter(session, state, batch, keys, data)
+    result = execute(session, state, batch, adapter, role='final_review')
+    record_final_round(batch, result.value, adapter.generation)
     session.save(state)
     projected = project_owner(result.value, list(keys))
+    if 'requirements' in result.value:
+        entries = owner_convergence.history(batch['final_review_rounds'])
+        projected['requirement_history'] = entries
+        blockers = {f['id']: owner_recovery.blocker_id(finding_text(f)) for f in blocking_findings(result.value)}
+        if redirect := owner_convergence.strategy(entries, batch['final_review_rounds'][-1]['requirements'], blockers):
+            projected['strategy_change'] = redirect
     projected['repair_basis'] = result.value['repair_basis']
     projected['case_corrections'] = result.value.get('case_corrections', [])
     if 'control_results' in result.value:

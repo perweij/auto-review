@@ -75,6 +75,19 @@ if 'case_corrections' in schema.get('required', []):
     value.setdefault('case_corrections', [])
 if 'escalations' in schema.get('required', []) and 'escalations' not in value:
     value['escalations'] = []
+if 'requirements' in schema.get('required', []) and 'requirements' not in value:
+    prior = json.load(open(root / 'context/requirement_history.json'))
+    rows, dispositions = [], []
+    for finding in value['findings']:
+        if not finding['blocking']:
+            continue
+        key = next((k for k, item in prior.items() if item['expected'] == finding['title'] and item['status'] == 'open'), None)
+        rows.append(dict(blockers=[finding['id']], expected=finding['title'], prior_id=key, relationship='continued' if key else 'new'))
+    for key, item in prior.items():
+        if item['status'] == 'open':
+            status = 'open' if any(r['prior_id'] == key for r in rows) else 'resolved'
+            dispositions.append(dict(finding_id=key, status=status, evidence='Fixture observation on current candidate', reason='Replayed fixture'))
+    value.update(requirements=rows, previous_dispositions=dispositions)
 if 'finding_lineage' in schema.get('required', []) and 'finding_lineage' not in value:
     history = json.load(open(root / 'context/review_history.json'))
     prior = history['findings']

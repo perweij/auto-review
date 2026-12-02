@@ -177,7 +177,7 @@ class Result:
 
 def run(argv, *, cwd=None, env=None, input_bytes=b"", timeout=None, stdout_path=None,
         stderr_path=None, model_events=False, stage="", on_line=None, pass_fds=(), usage_call=None,
-        max_output_bytes=None, capture_files=False, progress_label="", complete_when=None):
+        max_output_bytes=None, capture_files=False, progress_label="", complete_when=None, on_poll=None):
     """Run without a shell. A successful complete_when check ends the group and keeps its raw exit status."""
     if capture_files and (stdout_path is not None or stderr_path is not None or model_events or on_line or usage_call):
         raise ValueError('File capture is only for non-streaming metadata commands.')
@@ -273,6 +273,8 @@ def run(argv, *, cwd=None, env=None, input_bytes=b"", timeout=None, stdout_path=
                         reason = "submitted"
                     elif timeout is not None and current - started >= timeout:
                         reason = "timeout"
+                    elif on_poll and not reason and child.poll() is None:
+                        on_poll(None if timeout is None else timeout - (current - started))
                 if reason and not stopped:
                     # Let an already completed provider retain its actual exit code.
                     try:

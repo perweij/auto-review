@@ -598,6 +598,25 @@ the actual result before independent review. An incomplete assessment can also
 be rechecked on the same tree after a focused probe succeeds. The existing final
 reviewers and synthesis still decide whether the batch is ready.
 
+Automatic Owner final reviews give each supported requirement a stable ID.
+The next reviewers see its counterexamples, earlier repair evidence and the diff
+since the rejected candidate. Synthesis groups examples of the same failure and
+records what happened to each open requirement. Retrying synthesis on an unchanged
+candidate can reuse the independent reports. A new supported defect or a
+material regression on an established caller can still block acceptance. If two
+different checked repairs leave the same requirement open, the supervisor compares
+the approaches and proposes a check that distinguishes its next repair. The
+controller must observe that check fail before the repair and pass afterward.
+
+The fixer checks the reported behavior, a nearby passing case and a distinct
+retained boundary or earlier example when available. During a supervised repair,
+the fixer can run up to three registered checks against its current working tree
+and see their outputs in the same model call. The controller uses the verification
+profile in a disposable checkout, including new source files in the snapshot.
+The final gate checks every required control. It reuses matching receipts and
+reruns checks after a source or profile change. Candidate checks and changes
+of strategy appear in the execution diagram.
+
 If a previously passing control becomes inconclusive, the supervisor can explain
 why and propose a different measurement of the same quoted requirement. The
 controller retries the inconclusive check on the unchanged tree. It can reuse
@@ -814,8 +833,9 @@ the operation to retry the failed slot with valid peer evidence retained.
 **Reviewer independence is input/session separation.** Each slot gets a fresh
 disposable clone, private home, scratch directory and explicitly selected context
 files. Peer reports, implementation sessions and Owner state are not supplied to
-reviewers. Only synthesis receives both attributed reports, implementer checks as
-untrusted claims and earlier rejected findings. These paths remain accessible to
+reviewers. Owner follow-up reviewers receive the supported requirement history,
+earlier counterexamples and the repair comparison. Synthesis receives both current
+attributed reports and the detailed implementer reports. These paths remain accessible to
 processes inside the outer container: separate directories are not an access-control
 boundary. Instructions prohibit inspecting peer or workflow artifacts.
 
@@ -892,7 +912,8 @@ live tree is re-verified:
 | Candidate tree or baseline | All |
 | Specification or selected-feedback identity | All |
 | One slot's provider, model or effort | That slot and synthesis |
-| Synthesis choice, verification cases, implementer report or earlier findings | Synthesis only |
+| Synthesis choice or synthesis-only inputs, including the detailed implementer report | Synthesis only |
+| Owner follow-up requirement history, retained cases or repair comparison | Affected reviewer slots and synthesis |
 | An `incomplete` or `needs_input` earlier result, nothing else changed | Synthesis only |
 | A direct stage's checkout check failed, or it was interrupted | That stage and later stages |
 | Prompt, schema, validator or CLI version | The stages that use it |

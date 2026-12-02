@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 
 import test_owner as fixtures
-from pr_review import owner_experiments, owner_git, owner_recovery, session_trace
+from pr_review import owner_candidate, owner_experiments, owner_git, owner_recovery, session_trace
 from pr_review.common import ApiError
 from pr_review.owner_state import OwnerSession
 from pr_review.storage import write_json
@@ -194,6 +194,44 @@ class SupervisionTest(unittest.TestCase):
         self.assertIn('Recovery investigation', diagram)
         self.assertIn('Recovery handoff', diagram)
         self.assertIn('Recovery independent check', diagram)
+
+    def test_changed_strategy_must_distinguish_the_repair(self):
+        key = owner_recovery.blocker_id('Wrong output')
+        redirect = {'R1-F1': dict(expected='Read selected output', coverage=[key],
+                    previous_repairs=[dict(approach='First repair'), dict(approach='Second repair')])}
+        original = self.f.model
+
+        def model(session, state, batch, role, data):
+            report = original(session, state, batch, role, data)
+            if role == 'review' and data.get('scope'):
+                report['strategy_change'] = redirect
+            if role == 'fix' and data.get('supervision_probes'):
+                Path(state['worktree'], 'source.txt').write_text('recovered\n')
+                tree = owner_git.checkpoint(session, state, 'working repair')['tree']
+                checker = owner_candidate.CandidateCheck(session, state, batch, batch, self.f.root)
+                self.assertEqual('pass', checker.check(tree, 60)['status'])
+            return report
+
+        def answer():
+            inputs = self.supervisors[-1]['input']
+            self.assertEqual(redirect, inputs['strategy_change'])
+            value = proposal()
+            reader = value['probes'][0]
+            value['probes'].append(dict(reader, name='unchanged neighbor', stdin='print("ok")', predicts_pass=True))
+            name = 'unchanged neighbor' if len(self.supervisors) == 1 else 'selected output'
+            value['strategy_change'] = [dict(requirement='R1-F1', common_cause='Earlier repairs only fixed one reader.',
+                different_approach='Fix the shared output.', discriminator=name)]
+            return value
+
+        with patch.object(self.f, 'model', side_effect=model):
+            batch = self.drive(combined=True, answer=answer)
+        self.assertEqual('ready', batch['status'])
+        self.assertEqual(2, len(self.supervisors))
+        self.assertIn('distinguishing probe', self.supervisors[1]['input']['latest_observation'])
+        diagram = Path(batch['execution_report']['report_path']).read_text()
+        self.assertIn('Recovery strategy change', diagram)
+        self.assertIn('Recovery candidate check', diagram)
+        self.assertEqual(1, len(batch['supervision']['handoffs']))
 
     def test_combined_recovery_verifies_again(self):
         batch = self.drive(combined=True)

@@ -349,6 +349,7 @@ def _invoke(session, state, batch, role, context, failed_resume=None):
         + json.dumps(state["worktree"]) + "\n"
         + "Scratch directory for disposable test files and repositories (also TMPDIR): "
         + json.dumps(str(scratch)) + "\n")
+    candidate_check = None
     if role == "plan":
         instructions += ("Read only. Cover each ordinary feedback item exactly once. For an issue_plan, decompose substantial work "
                          "into small, independently verifiable implementation steps. The same issue feedback key may appear in "
@@ -371,6 +372,23 @@ def _invoke(session, state, batch, role, context, failed_resume=None):
                          "source changes. A concern satisfied by earlier changes in this batch can be fixed without another edit. "
                          "Report an outcome for every selected item. If it was already satisfied before the batch, use "
                          "already_addressed. Use clarify or no_change where appropriate. Run focused checks.\n")
+        if batch.get('auto_commit') and batch.get('execution_kind') != 'issue_harness':
+            instructions += ("Exercise your actual working candidate before handing it back. Use focused checks for the "
+                             "reported failing behavior through its supported entry point, a nearby behavior that should "
+                             "keep working, and a distinct retained boundary or earlier counterexample when available. "
+                             "A single command may cover all three. Give expected and observed results in checks, and "
+                             "use the evidence to revise a failing candidate in this call. Identify missing prerequisites "
+                             "or source-only evidence explicitly. Keep the checks within the selected requirements.\n")
+        if context.get('strategy_change'):
+            instructions += ("Follow the different approach in strategy_change. Apply its common-cause diagnosis and "
+                             "verify its distinguishing behavior on your actual candidate before returning.\n")
+        if context.get('supervision_probes'):
+            from .owner_candidate import CandidateCheck
+            target = batch
+            if task_spec := context.get('task'):
+                target = next(t for t in batch['tasks'] if t['id'] == task_spec['id'])
+            candidate_check = CandidateCheck(session, state, batch, target, scratch)
+            instructions += candidate_check.instruction
     else:
         instructions += ("Keep the owner checkout read-only. Independently assess the exact changes and every selected concern against the final code. "
                          "Identify regressions and blocking defects. Report evidence for every outcome. "
@@ -446,6 +464,8 @@ def _invoke(session, state, batch, role, context, failed_resume=None):
         args = fixer_sessions.persistent_args(args, choice['provider'], expected_id, resume=resumed)
     if context_directory is not None and choice["provider"] == "claude":
         args += ["--add-dir", str(context_directory)]
+    if candidate_check and choice['provider'] == 'claude':
+        args += ['--add-dir', str(candidate_check.directory)]
     env, removed = environment(choice["provider"])
     env.update(TMPDIR=str(scratch), PYTHONDONTWRITEBYTECODE="1", GIT_OPTIONAL_LOCKS="0")
     record = {"role": role, "choice": choice, "argv": args, "path": str(directory), "status": "running",
@@ -523,6 +543,7 @@ def _invoke(session, state, batch, role, context, failed_resume=None):
                          timeout=Runtime.environment().model_timeout, stdout_path=directory / "events.jsonl",
                          stderr_path=directory / "stderr.log", model_events=True, stage="owner-" + role,
                          progress_label=finding_progress(batch, role, context), on_line=observe if task is not None else None,
+                         on_poll=cleanup.enter_context(candidate_check.serve()) if candidate_check else None,
                          usage_call={**usage.choice('owner/' + role, choice), 'resumed': resumed,
                                      'persistent_fixer': task is not None})
             if role == 'review' and batch.get('environment_profile'):

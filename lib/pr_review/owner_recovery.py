@@ -139,15 +139,19 @@ def stop(session, state, batch, target, message, *, reason=None):
     return False
 
 
+def blocker_id(text):
+    return 'blocker-' + digest(text)[:12]
+
+
 def obligations(report):
     """Stable names for the independent blockers and missing case evidence on this candidate."""
-    required = {'blocker-' + digest(text)[:12]: text for text in report.get('blocking', [])}
+    required = {blocker_id(text): text for text in report.get('blocking', [])}
     required.update({'case-' + row['id']: row['evidence'] for row in report.get('case_results', [])
                      if row['status'] in ('failed', 'unavailable')})
     return required
 
 
-def validate(value, data, required):
+def validate(value, data, required, strategy=None, controls=None):
     if not isinstance(value, dict) or value.get('action') not in ('stop', 'experiment'):
         raise ApiError('invalid_experiment', 'Choose a recovery experiment or explain the stop.')
     for field in ('focus', 'hypothesis', 'patch'):
@@ -171,11 +175,37 @@ def validate(value, data, required):
                 or not all(isinstance(a, str) and '\0' not in a and len(a) < 16000 for a in probe['argv'])
                 or not probe['argv'][0] or '/' in probe['argv'][0]):
             raise ApiError('invalid_experiment', 'Each probe needs an original citation, prediction, executable and arguments.')
+    if strategy and value['action'] == 'experiment':
+        strategy_controls(value, strategy, controls or {})
+    elif value.get('strategy_change'):
+        raise ApiError('invalid_experiment', 'Strategy checks belong to the requested recurring requirements.')
     return value
 
 
 def controls_key(probe):
     return digest([probe['argv'], probe['stdin']])
+
+
+def strategy_controls(value, strategy, controls):
+    """Resolve each proposed discriminator against a cited, replayable control."""
+    rows = value.get('strategy_change')
+    if not isinstance(rows, list) or not rows or len(rows) > len(strategy):
+        raise ApiError('invalid_experiment', 'Identify the recurring requirements tested by this experiment.')
+    resolved = {}
+    for row in rows:
+        if (not isinstance(row, dict) or not all(isinstance(row.get(k), str) and row[k].strip()
+                for k in ('requirement', 'common_cause', 'different_approach', 'discriminator'))
+                or row['requirement'] not in strategy or row['requirement'] in resolved):
+            raise ApiError('invalid_experiment', 'Identify the recurring requirement, common cause and different repair.')
+        name = row['discriminator']
+        matches = [p for p in value['probes'] if p['name'] == name]
+        probe = controls.get(name)
+        if matches:
+            probe = matches[0] if len(matches) == 1 else None
+        if not probe or not set(strategy[row['requirement']]['coverage']).intersection(probe['covers']):
+            raise ApiError('invalid_experiment', 'Register the distinguishing probe against the recurring requirement.')
+        resolved[row['requirement']] = controls_key(probe)
+    return resolved
 
 
 def protected_controls(ep):
@@ -247,7 +277,7 @@ def measured_alternatives(results, unresolved, alternatives, observations):
     return comparisons
 
 
-def observe(session, state, batch, target, tree, control_ids, patch='', *, budget):
+def observe(session, state, batch, target, tree, control_ids, patch='', *, budget, preview=None):
     ep = target['supervision']
     root = directory(session, batch, target)
     outcomes = {}
@@ -269,14 +299,19 @@ def observe(session, state, batch, target, tree, control_ids, patch='', *, budge
                 with trace.stage('recovery/probe', inputs=sources, key=key, context={'batch': batch['id']}) as handle:
                     variant = 'with patch' if patch else 'unchanged'
                     emit('progress', message=f"Owner recovery · checking {probe['name']} on {tree[:12]} ({variant})")
-                    value = owner_experiments.replay(session, state, batch, tree, dest, probe, patch, budget)
+                    kwargs = {'fixer_snapshot': True} if preview is not None else {}
+                    value = owner_experiments.replay(session, state, batch, tree, dest, probe, patch, budget, **kwargs)
                     path = dest / 'receipt.json'
                     detail = f"{probe['name']} on {tree[:12]} ({variant}): {value['status']}. "
                     detail += f"Command {probe['argv']!r}, exit {value['exit_code']}. {value['diagnostic']}"
                     ep['trace'] = trace.complete(handle, dict(status=value['status'], summary=detail), path)
                     ep['receipts'][key] = dict(artifact=str(path.relative_to(root)), hash=hash_file(path), status=value['status'])
         outcomes[identity] = value['status']
-        ep.setdefault('observations', {})[identity] = {k: value.get(k) for k in ('tree', 'patch', 'status', 'exit_code', 'diagnostic', 'stdout', 'unavailable_project')}
+        observation = {k: value.get(k) for k in ('tree', 'patch', 'status', 'exit_code', 'diagnostic', 'stdout', 'unavailable_project')}
+        if preview is None:
+            ep.setdefault('observations', {})[identity] = observation
+        else:
+            preview[identity] = dict(observation, name=probe['name'], requirement=probe['quote'], expected_exit=0)
     return outcomes
 
 
@@ -403,26 +438,35 @@ def investigate(session, state, batch, target, data, tree, budget):
             decision(batch, ep, 'replay', 'Rechecking a saved repair with the independently verified alternatives.')
             session.save(state)
     required = obligations(ep['evidence'])
+    strategy = ep['evidence'].get('strategy_change')
     dest = directory(session, batch, target) / turn.get('replays', turn['id'])
     seal = dest / 'proposal.json'
     budget.active_deadline -= turn.get('active_seconds', 0) - turn.get('replay_offset_seconds', 0)
     if turn.get('proposal_hash'):
         value = sealed_proposal(session, batch, target, turn)
         ep['trace'] = trace.reuse('recovery/investigation', seal, {'status': 'proposal'}, inputs=[ep.get('trace')])
-        return validate(value, data, required), turn
+        return validate(value, data, required, strategy, ep['controls']), turn
     budget.check()
-    history = [{k: t[k] for k in ('id', 'tree', 'hypothesis', 'outcome', 'before', 'after', 'measured_alternatives') if k in t}
+    history = [{k: t[k] for k in ('id', 'tree', 'hypothesis', 'outcome', 'before', 'after', 'measured_alternatives', 'discriminators') if k in t}
                for t in turns[:-1]]
     previous = [entry for group in target.get('previous_recoveries', []) for entry in group] + target.get('recovery_attempts', [])
     recent, comparisons = recent_attempts(batch, tree, {i['key'] for i in data['feedback']})
+    if strategy:
+        compared_repairs = [r['tree'] for entry in strategy.values() for r in entry['previous_repairs']
+                            if r.get('tree') and r['tree'] != tree]
+        comparisons = list(dict.fromkeys([*compared_repairs, *comparisons]))
     if held_tree and held_tree != tree:
-        comparisons = [held_tree, *(c for c in comparisons if c != held_tree)][:2]
+        comparisons = [held_tree, *(c for c in comparisons if c != held_tree)]
+        if not strategy:
+            comparisons = comparisons[:2]
     inputs = dict(required_coverage=required, recent_attempts=recent, comparison_trees=comparisons,
                   feedback=data['feedback'], repair_scope=data.get('repair_scope', {}),
                   retained_cases=data['verification_cases'], current_findings=ep['evidence'],
                   prior_plans=[e.get('plan', {}).get('basis', 'Direct repair') for e in previous],
                   history=history, controls=ep['controls'], results=ep.get('observations', {}), latest_observation=ep.get('last_observation'),
                   current_candidate=tree, prior_candidate=held_tree, elapsed_seconds=int(ep['elapsed']))
+    if strategy:
+        inputs['strategy_change'] = strategy
     inputs['inconclusive_protected_controls'] = sorted(k for k in protected_controls(ep)
         if (obs := inputs['results'].get(k, {})).get('tree') == tree
         and obs.get('patch') == digest('') and obs.get('status') == 'inconclusive')
@@ -432,20 +476,23 @@ def investigate(session, state, batch, target, data, tree, budget):
         turn['inconclusive_protected_controls'] = inputs['inconclusive_protected_controls']
     if partial := ep.get('partial_proposal'):
         previous_turn = next(t for t in turns if t['id'] == partial)
-        inputs['previous_experiment_patch'] = sealed_proposal(session, batch, target, previous_turn)['patch']
+        if previous_turn.get('intent') == intent:
+            inputs['previous_experiment_patch'] = sealed_proposal(session, batch, target, previous_turn)['patch']
     if held_tree and held_tree != tree:
         inputs['held_to_current_diff'] = owner_git.diff(session, held_tree, tree)
     context = dict(input=inputs, tree=tree, directory=str(dest), budget=budget, choice=turn['choice'])
     dest.mkdir(parents=True, mode=0o700, exist_ok=True)
     turn.update(dispatched=True, started_at=now())
     session.save(state)
+    if strategy:
+        decision(batch, ep, 'strategy_change', 'Investigating a different repair for ' + ', '.join(strategy))
     stage = trace.stage('recovery/investigation', choice=turn['choice'], key=turn['id'], artifact=seal,
                         inputs=[ep.get('trace'), batch.get('trace_candidate')], context={'batch': batch['id']})
     try:
         with account(session, state, batch, ep, budget), stage as handle:
             subject = 'combined patch' if target is batch else f"task {target['id']}"
             emit('progress', message=f"Owner recovery · investigating {subject} · turn {len(turns)}")
-            value = validate(owner_providers.invoke(session, state, batch, 'supervisor', context), data, required)
+            value = validate(owner_providers.invoke(session, state, batch, 'supervisor', context), data, required, strategy, ep['controls'])
             write_json(seal, value)
             turn['proposal_hash'] = hash_file(seal)
             session.save(state)
@@ -501,6 +548,17 @@ def supervise(session, state, batch, target, data, report):
                 ep['controls'].setdefault(controls_key(probe), copy.deepcopy(probe))
             proposed = {controls_key(probe) for probe in value['probes']}
             proposed.update(k for linked in alternatives.values() for k in linked)
+            strategy = report.get('strategy_change') or {}
+            discriminators = {}
+            if strategy:
+                # A large set of independent requirements may need several partial experiments.
+                # Carry only discriminators sealed against this exact investigation intent.
+                for earlier in ep['turns']:
+                    if earlier.get('intent') == turn['intent']:
+                        discriminators.update(earlier.get('discriminators', {}))
+                discriminators.update(strategy_controls(value, strategy, ep['controls']))
+                turn['discriminators'] = discriminators
+                proposed.update(discriminators.values())
             protected = protected_controls(ep)
             observations = ep.get('observations', {})
             # Keep the replay set stable if interrupted between the baseline and patched runs.
@@ -534,9 +592,12 @@ def supervise(session, state, batch, target, data, report):
             covered = {item for k, result in after.items() if result == 'pass' for item in ep['controls'][k]['covers']}
             missing = required.keys() - covered
             turn.update(status='completed', before=before, after=after)
-            if (gained and not missing and not regressed
+            untested = strategy.keys() - discriminators.keys()
+            undistinguished = set(discriminators.values()) - gained
+            if (gained and not untested and not undistinguished and not missing and not regressed
                     and demonstrated not in ep.get('handoffs', [])):
                 ep.setdefault('handoffs', []).append(demonstrated)
+                turn['proposed_controls'] = [controls_key(p) for p in value['probes']]
                 ep.update(phase='handoff', handoff_tree=tree, inconclusive=0, required_pass=[k for k in after if after[k] == 'pass'],
                           focus=value['focus'], proposal=turn['id'])
                 if carried:
@@ -577,11 +638,20 @@ def supervise(session, state, batch, target, data, report):
             disproved = {p['reference'] + (' expected pass' if p['predicts_pass'] else ' expected fail')
                          for p in value['probes'] if before[controls_key(p)] == ('fail' if p['predicts_pass'] else 'pass')}
             novel = disproved.difference(ep['refuted'])
-            if gained and missing and not regressed:
-                previous = set(ep.get('partial_coverage', []))
-                ep.update(partial_coverage=sorted(previous | covered), partial_proposal=turn['id'])
-                message = 'Replay still needs passing evidence for ' + ', '.join(required[k] for k in sorted(missing))
-                ep['inconclusive'] = 0 if covered - previous else ep['inconclusive'] + 1
+            if gained and (missing or untested) and not regressed:
+                previous = set(ep.get('partial_coverage', [])) if ep.get('partial_intent') == turn['intent'] else set()
+                improvements = {key for key, probe in discriminators.items() if probe in gained}
+                prior_improvements = {key for t in ep['turns'][:-1] if t.get('intent') == turn.get('intent')
+                                      for key in t.get('verified_discriminators', [])}
+                turn['verified_discriminators'] = sorted(improvements)
+                ep.update(partial_coverage=sorted(previous | covered), partial_proposal=turn['id'], partial_intent=turn['intent'])
+                outstanding = [required[k] for k in sorted(missing)] + sorted(untested)
+                message = 'Replay still needs passing evidence for ' + ', '.join(outstanding)
+                progressed = covered - previous or improvements - prior_improvements
+                ep['inconclusive'] = 0 if progressed else ep['inconclusive'] + 1
+            elif gained and undistinguished:
+                ep['inconclusive'] += 1
+                message = 'The distinguishing probe must fail on the rejected repair and pass on the proposed approach.'
             elif novel and not regressed and not value['patch']:
                 ep['refuted'].extend(sorted(novel))
                 ep['inconclusive'] = 0
@@ -646,6 +716,8 @@ def handoff(session, batch, target, data):
         focus += ('\nIndependent review verified the disputed requirement on the starting candidate. '
                   'Preserve the behavior and test coverage. The controller will recheck both measurements.')
     data['repair_focus'] = focus + '\nExperimentally supported patch:\n' + proposal['patch']
+    if strategy := proposal.get('strategy_change'):
+        data['strategy_change'] = strategy
     data['supervision_probes'] = [ep['controls'][k] for k in ep['required_pass']]
     ep['phase'] = 'gate'
     batch.pop('recovery_planning', None)
@@ -686,7 +758,7 @@ def gate(session, state, batch, target):
         ep['phase'] = 'investigating'
         session.save(state)
         return False
-    ep.update(protected_pass=controls, inconclusive=0, phase='reviewing')
+    ep.update(protected_pass=controls, inconclusive=0, phase='reviewing', checked_fixer_tree=tree)
     if carried:
         ep['reverified_tree'] = tree
         turn['gate_dispute'] = dict(dispute, comparisons=carried, tree=tree)
