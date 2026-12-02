@@ -606,7 +606,11 @@ under the same verification profile.
 When passing checks cover the outstanding obligations and every disputed control
 has a passing alternative, independent reviewers receive the commands, outputs
 and diagnosis. Acceptance requires an independent verdict and evidence for each
-disputed control. An observed
+disputed control. If review verifies that requirement and finds a separate defect,
+Owner can hand a demonstrated repair to the fixer while the original check remains
+inconclusive. Each alternative must pass again, and the original check must produce
+no behavioral failure. Owner replays both measurements on the fixer's actual tree
+and requests fresh independent evidence for any remaining dispute. An observed
 regression still requires repair. Owner can request this reassessment once per
 candidate tree. An ordinary resume can also reopen an older technical stop
 whose saved results show this measurement problem on the current candidate.

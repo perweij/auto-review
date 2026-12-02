@@ -20,6 +20,14 @@ PATCH = """diff --git a/source.txt b/source.txt
 +recovered
 """
 
+LABEL_PATCH = """diff --git a/label.txt b/label.txt
+new file mode 100644
+--- /dev/null
++++ b/label.txt
+@@ -0,0 +1 @@
++label
+"""
+
 
 def proposal(patch_text=PATCH):
     return dict(action='experiment', hypothesis='The output still has the old value.',
@@ -45,7 +53,7 @@ class SupervisionTest(unittest.TestCase):
                 return answer() if answer else owner_experiments.investigate(session, state, batch, data)
             result = self.f.model(session, state, batch, role, data)
             if role == 'fix' and data.get('supervision_probes') and implement:
-                self.assertIn(PATCH, data['repair_focus'])
+                self.assertTrue(any(p in data['repair_focus'] for p in (PATCH, LABEL_PATCH)))
                 Path(state['worktree'], 'source.txt').write_text('recovered\n')
                 batch['checkpoint'] = owner_git.checkpoint(session, state, 'focused repair')
             if role == 'review' and combined == bool(data.get('scope')):
@@ -257,7 +265,8 @@ class SupervisionTest(unittest.TestCase):
         self.assertNotIn('handoffs', ep)
         self.assertEqual('fail', ep['turns'][-1]['after'][owner_recovery.controls_key(guard)])
 
-    def measurement_change(self, *, combined=False, original_exit=2, link=True, batch_id=None, second_guard=False):
+    def measurement_change(self, *, combined=False, original_exit=2, link=True, batch_id=None, second_guard=False,
+                           followup=False):
         guard = dict(proposal()['probes'][0], name='Original reader', covers=[], predicts_pass=True,
                      stdin="from pathlib import Path\nrows = Path('new.txt').read_text().splitlines()\n"
                            f"raise SystemExit({original_exit} if len(rows) != 1 else int(not all(rows)))")
@@ -269,6 +278,13 @@ class SupervisionTest(unittest.TestCase):
         other_key = owner_recovery.controls_key(other)
         def answer():
             context = self.supervisors[-1]['input']
+            if followup and context['current_findings'].get('control_results'):
+                if any(c['name'] == 'Required label' for c in context['controls'].values()):
+                    return dict(proposal(''), probes=[dict(guard, name='Additional reader', stdin=alternative['stdin'] + '\n')])
+                value = proposal(LABEL_PATCH)
+                value['probes'] = [dict(guard, name='Required label', covers=list(context['required_coverage']),
+                                        stdin="from pathlib import Path\nraise SystemExit(int(not Path('label.txt').exists()))")]
+                return value
             if key not in context['controls']:
                 value = proposal()
                 value['probes'].append(guard)
@@ -291,6 +307,8 @@ class SupervisionTest(unittest.TestCase):
             report = original_model(session, state, batch, role, data)
             if role == 'fix' and data.get('supervision_probes'):
                 Path(state['worktree'], 'new.txt').write_text('first\nsecond\n')
+                if LABEL_PATCH in data['repair_focus']:
+                    Path(state['worktree'], 'label.txt').write_text('label\n')
             if role == 'review' and data.get('control_dispute'):
                 pairs = {k: [owner_recovery.controls_key(alternative)] for k in ([key, other_key] if second_guard else [key])}
                 self.assertEqual(pairs, data['control_dispute']['comparisons'])
@@ -298,6 +316,11 @@ class SupervisionTest(unittest.TestCase):
                 self.assertEqual(('inconclusive', 2), (observed[key]['status'], observed[key]['exit_code']))
                 self.assertIn('second', observed[owner_recovery.controls_key(alternative)]['stdout'])
                 report['control_results'] = {k: dict(status='tested', evidence='Checked both records.') for k in pairs}
+                if followup and not Path(state['worktree'], 'label.txt').exists():
+                    report.update(assessment='changes_requested', blocking=['Missing label'], case_results=[],
+                                  repair_basis=[dict(kind='feedback', blocker='Missing label', reference='thread:T1',
+                                                     source='Please fix this', scenario='Read label', impact='Missing value',
+                                                     reproducer='Open label.txt')])
             return report
         with patch.object(self.f, 'model', side_effect=model):
             return self.drive(combined=combined, answer=answer, batch_id=batch_id)
@@ -368,6 +391,43 @@ class SupervisionTest(unittest.TestCase):
         self.assertEqual({key: [identity]}, owner_recovery.measured_alternatives(
             {key: 'inconclusive', identity: 'pass', 'other': 'inconclusive'},
             {key, 'other'}, {key: [identity]}, {key: {}, 'other': {}}))
+
+    def test_followup_repair_replays_reviewed_controls_and_requires_fresh_verdict(self):
+        batch = self.measurement_change(followup=True)
+        task = batch['tasks'][0]
+        self.assertEqual('ready', batch['status'])
+        self.assertEqual(3, len(self.supervisors))
+        checks = [data for role, data in self.f.calls if role == 'review' and data.get('control_dispute')]
+        self.assertEqual(2, len(checks))
+        trees = [next(iter({row['tree'] for row in data['recovery_evidence']})) for data in checks]
+        self.assertNotEqual(*trees)
+        self.assertEqual(task['after']['tree'], trees[-1])
+        self.assertIn('control_results', task['review'])
+
+    def test_resume_reuses_paid_patch_blocked_by_previously_reviewed_control(self):
+        with patch.object(owner_recovery, 'supported_controls', return_value={}), \
+                patch.object(owner_recovery, 'replayable_repair', return_value=None):
+            batch = self.measurement_change(combined=True, followup=True)
+        self.assertEqual('paused', batch['status'])
+        paid = len(self.supervisors)
+        self.assertTrue(self.f.request('owner-read')['batches'][-1]['can_investigate_recovery'])
+        resumed = self.measurement_change(combined=True, followup=True, batch_id=batch['id'])
+        self.assertEqual('ready', resumed['status'])
+        self.assertEqual(paid, len(self.supervisors))
+        self.assertIn('replays', resumed['supervision']['turns'][-1])
+        latest = resumed['supervision']['turns'][-1]
+        extra, = [k for k, c in resumed['supervision']['controls'].items() if c['name'] == 'Additional reader']
+        self.assertEqual('pass', latest['after'][extra])
+        self.assertIn('control_results', resumed['review'])
+
+    def test_reviewed_measurement_still_blocks_failures_and_unavailable_projects(self):
+        pairs = {'old': ['a', 'b']}
+        results = dict(old='inconclusive', a='pass', b='pass')
+        self.assertEqual(pairs, owner_recovery.supported_controls(pairs, results, {'old': {}}))
+        for key in results:
+            with self.subTest(key=key):
+                self.assertFalse(owner_recovery.supported_controls(pairs, {**results, key: 'fail'}, {'old': {}}))
+        self.assertFalse(owner_recovery.supported_controls(pairs, results, {'old': {'unavailable_project': 'project'}}))
 
     def test_frozen_legacy_combined_stop_is_investigated_on_plain_resume(self):
         batch = self.drive(combined=True, answer=lambda: proposal(''))

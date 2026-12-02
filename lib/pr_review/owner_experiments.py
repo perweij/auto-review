@@ -46,6 +46,9 @@ in comparisons that tests the same quoted requirement and obligations. Use a sav
 unique name of a new probe in this proposal. Reuse an existing passing alternative by ID with no new
 probe when appropriate. Leave patch empty for these comparisons. Use an empty comparisons list on
 ordinary experiments. Independent reviewers will see both measurements.
+When independently_reviewed_comparisons is supplied, review already checked those requirements on
+the current tree. Focus the next patch on the outstanding blocker. The controller will replay the
+originals and alternatives and request fresh independent evidence on the fixer's actual candidate.
 The controller replays the same probes on the unmodified candidate and with the patch. A demonstrated
 improvement must preserve passing controls. The normal fixer consumes the patch and focus as evidence,
 and independent review decides acceptance. Specify a focused handoff or the next discriminating check in focus.
