@@ -33,6 +33,7 @@ def validate_plan(value, items, *, recovery=None):
     if not isinstance(tasks, list) or not tasks:
         raise ApiError("invalid_plan", "Planner returned no tasks.")
     issue_keys = {i["key"] for i in items if i.get("kind") == "issue_plan"}
+    definitions = retained.copy()
     found, covered = {}, []
     for task in tasks:
         if (not isinstance(task, dict) or not isinstance(task.get("id"), str)
@@ -50,17 +51,24 @@ def validate_plan(value, items, *, recovery=None):
             raise ApiError("invalid_plan", "Invalid or duplicate task in owner plan.")
         if sorted(e["item"] for e in task["expected"]) != sorted(task["items"]):
             raise ApiError("invalid_plan", "Each task requires an expected outcome for every original item exactly once.")
-        if "verification_cases" in task:
-            owner_contracts.cases(task["verification_cases"], code="invalid_plan")
-            if recovery and 'progress_review' in recovery and any(c['id'] not in retained for c in task['verification_cases']):
-                raise ApiError('invalid_plan', 'Omit task verification_cases during progress review. Assess the retained '
-                               'IDs in case_compatibility and describe the focused check in the task rationale.',
-                               contract_conflict=True)
-            if retained:
-                for case in task['verification_cases']:
-                    if case['id'] in retained and case != retained[case['id']]:
-                        raise ApiError('invalid_plan', 'Reuse the existing definition for ' + case['id']
-                                       + ' or choose clarify if it must change.', contract_conflict=True)
+        field = 'additional_verification_cases' if 'additional_verification_cases' in task else 'verification_cases'
+        if field == 'additional_verification_cases' and (not recovery or 'verification_cases' in task):
+            raise ApiError('invalid_plan', 'Use additional_verification_cases only for a recovery proposal.')
+        if field in task:
+            for case in owner_contracts.cases(task[field], code='invalid_plan'):
+                if not recovery:
+                    continue
+                cid = case['id']
+                if cid in definitions and definitions[cid] != case:
+                    raise ApiError('invalid_plan', 'Recovery plan gives conflicting definitions for ' + cid,
+                                   contract_conflict=True)
+                # Legacy combined plans carried unqualified sibling checks in
+                # verification_cases. They never enter the combined contract.
+                frozen = 'progress_review' in recovery or (recovery.get('combined') and field == 'additional_verification_cases')
+                if frozen and cid not in retained:
+                    raise ApiError('invalid_plan', 'This repair must use the retained verification cases.',
+                                   contract_conflict=True)
+                definitions[cid] = case
         found[task["id"]] = copy.deepcopy(task)
         covered.extend(task["items"])
     if set(covered) != set(keys) or any(covered.count(k) != 1 for k in keys if k not in issue_keys):
@@ -184,15 +192,19 @@ def repair_stop_reason(batch, task, review, tree):
     if task['repairs'] >= MAX_TASK_REPAIRS:
         return f'Automatic task repair limit reached ({MAX_TASK_REPAIRS} repairs).'
     prior = task.get('repair_evidence') or legacy_repair_evidence(batch, task, review, tree)
+    if verified_repair_progress(prior, review, tree):
+        return None
+    return 'The last repair showed no verified progress on the remaining defects.'
+
+
+def verified_repair_progress(prior, review, tree):
     passing_cases = {r['id'] for r in review.get('case_results', [])
                      if r['status'] in ('tested', 'source_traced')}
     current = repair_evidence(review, tree)
-    if prior and tree != prior['tree'] and (
-            current['blockers'] < prior['blockers']
-            or set(current['addressed']) > set(prior['addressed'])
-            or passing_cases.intersection(prior['unverified_cases'])):
-        return None
-    return 'The last repair showed no verified progress on the remaining defects.'
+    return bool(prior and tree != prior['tree'] and (
+        current['blockers'] < prior['blockers']
+        or set(current['addressed']) > set(prior['addressed'])
+        or passing_cases.intersection(prior['unverified_cases'])))
 
 
 def recover_completed_repair(batch, snapshot, last):
@@ -224,7 +236,7 @@ def recover_completed_repair(batch, snapshot, last):
             planner = batch['attempts'][-2]
             if (planner.get('role') == 'plan' and planner.get('status') == 'complete'
                     and recovery['tree'] == last['before']['tree'] and not recovery['pending']
-                    and planner.get('result') == recovery['plan']):
+                    and 'plan' in recovery and planner.get('result') == recovery['plan']):
                 candidate['verification_cases'] = owner_contracts.recovery_cases(task, recovery['plan'])
         planned_additions = owner_contracts.task_cases(candidate) != owner_contracts.task_cases(task)
         owner_contracts.implementation(candidate, report, snapshot['tree'])
@@ -256,6 +268,8 @@ def review_scope(batch, target, data):
         data['scope_check'] = ('Before allocating another repair, identify the supported operating scenario, '
                                'quote its authority, and state the smallest check that decides it. '
                                'Move unsupported edge cases to observations. Reconcile mistaken generated cases.')
+    if direct_repair_slot(batch, target):
+        data['request_fix_location'] = True
     history = list(target.get('case_reconciliations', []))
     if target is batch:
         for task in data.get('completed_tasks', []):
@@ -422,7 +436,38 @@ def reset_recovery(target):
         target.setdefault('previous_recoveries', []).append(attempts)
 
 
-def recovery_plan(session, state, batch, target, data, report):
+def blocker_ids(report):
+    """Fingerprint both the reported symptoms and the checks used to establish them."""
+    ids = {digest(b.split()) for b in report['blocking']}
+    for row in report.get('repair_basis', []):
+        if row.get('reproducer'):
+            ids.add(digest(row['reproducer'].split()))
+    return ids
+
+
+def direct_repair_slot(batch, task):
+    return (task is not batch and automatic(batch) and task.get('repairs') == MAX_TASK_REPAIRS
+            and not any(task.get(k) for k in ('previous_recoveries', 'recovery_attempts', 'prior_probes'))
+            and not batch.get('recovery_planning') and 'seen_blockers' in task.get('repair_evidence', {}))
+
+
+def direct_review_repair(session, batch, task, data, report):
+    if not direct_repair_slot(batch, task):
+        return False
+    tree = batch['checkpoint']['tree']
+    prior = task['repair_evidence']
+    if (report.get('assessment') != 'changes_requested' or not repairable(report) or report.get('case_corrections')
+            or 'case_contract' not in report or not owner_contracts.matches(report, data['verification_cases'], tree)
+            or any(r['status'] == 'unavailable' for r in report['case_results'])
+            or not verified_repair_progress(prior, report, tree)):
+        return False
+    if (blocker_ids(report).intersection(prior['seen_blockers'])
+            or any(r['status'] == 'failed' and r['id'] in prior['unverified_cases'] for r in report['case_results'])):
+        return False
+    return owner_scope.located_repair(session, tree, report.get('repair_basis'), report['blocking'], data)
+
+
+def recovery_plan(session, state, batch, target, data, report, *, independent=False):
     """Persist alternate approaches against the original contract across resume."""
     cases = sorted((r['id'], r['status']) for r in report.get('case_results', []))
     questions = [o for o in report['outcomes'] if o['status'] == 'clarify']
@@ -432,15 +477,17 @@ def recovery_plan(session, state, batch, target, data, report):
     history = target.setdefault('recovery_attempts', [])
     prior = next((entry for entry in reversed(history) if entry['signature'] == signature), None)
     if prior and prior.get('pending') and prior['tree'] == batch['checkpoint']['tree']:
-        data['recovery_plan'] = prior['plan']
+        data['recovery_plan'] = prior.get('plan')
+        if prior.get('review_directed'):
+            data['review_directed'] = True
         return True
     count = target.get('converging_repairs', 0)
     stop = None
-    if prior:
+    if prior and not prior.get('review_directed'):
         approach = ' / '.join(t['rationale'] for t in prior['plan']['tasks'])
         reason = 'Human decision required' if questions else 'Repair loop after alternative plan'
         stop = f'{reason}: {diagnosis(report)}. Attempted: {approach}'
-    elif len(history) >= MAX_RECOVERY_PLANS:
+    elif converging(target):
         if questions:
             stop = 'Human decision required: ' + diagnosis(report)
         elif count >= MAX_CONVERGING_REPAIRS or target.get('converging_signature') == signature:
@@ -456,11 +503,18 @@ def recovery_plan(session, state, batch, target, data, report):
             target['recovery_stop'] = stop
             return False
     check_fresh(session, state, batch)
+    if independent and direct_review_repair(session, batch, target, data, report):
+        history.append(dict(signature=signature, evidence={k: v for k, v in report.items() if k != 'observations'},
+                            tree=batch['checkpoint']['tree'], review_directed=True, pending=True))
+        batch['recovery_planning'] = target['id']
+        data['review_directed'] = True
+        emit('progress', message='Sending independently located blockers directly to the fixer: ' + diagnosis(report))
+        return True
     action = 'Assessing new verification evidence' if stop else 'Automatically replanning'
     emit('progress', message=f'{action}: {diagnosis(report)}')
     earlier = [entry for group in target.get('previous_recoveries', []) for entry in group]
-    recovery = dict(findings={k: v for k, v in report.items() if k != 'observations'}, verification_cases=data['verification_cases'],
-                    previous_approaches=history, earlier_replanned_approaches=earlier,
+    recovery = dict(combined=target is batch, findings={k: v for k, v in report.items() if k != 'observations'},
+                    verification_cases=data['verification_cases'], previous_approaches=history, earlier_replanned_approaches=earlier,
                     plan_budget=dict(this_plan=len(history) + 1, limit=MAX_RECOVERY_PLANS),
                     instruction='Choose a different approach within the original contract. If the blockers report '
                                 'new states of a behavior already covered, trace the supported scenario to its original '
@@ -530,7 +584,14 @@ def prior_probes(tasks, keys):
 def dispatch_repair(session, state, batch, target, data):
     if target.get('prior_probes'):
         data['prior_probes'] = target['prior_probes']
-    if data.get('recovery_plan'):
+    if data.pop('review_directed', False):
+        data.pop('recovery_plan', None)
+        data['repair_focus'] = ('Use the independent review_findings, direct_fix_path and reproducer for each blocker. '
+                                'Repair the supported failure and recheck all retained cases.')
+        target['recovery_attempts'][-1]['pending'] = False
+        batch.pop('recovery_planning', None)
+        session.save(state)
+    elif data.get('recovery_plan'):
         if target is not batch:
             target.pop('fixer_session', None)
             required = owner_contracts.recovery_cases(target, data['recovery_plan'])
@@ -609,7 +670,8 @@ def run_task(session, state, batch, task):
         elif pending:
             data = context(session, state, batch, task['items'], task['before']['tree'])
             data.update(task={k: task[k] for k in ('id', 'rationale', 'expected')},
-                        verification_cases=owner_contracts.task_cases(task), recovery_plan=pending['plan'],
+                        verification_cases=owner_contracts.task_cases(task), recovery_plan=pending.get('plan'),
+                        review_directed=pending.get('review_directed', False),
                         review_findings=pending['evidence'], implementation_report=task['implementation'])
             task['implementation'] = validate_result(dispatch_repair(session, state, batch, task, data), task['items'])
             owner_contracts.implementation(task, task['implementation'], batch['checkpoint']['tree'])
@@ -679,11 +741,17 @@ def run_task(session, state, batch, task):
         if automatic(batch):
             clarify = any(o['status'] == 'clarify' for o in review['outcomes'])
             if clarify or stop_reason:
-                alternate = recovery_plan(session, state, batch, task, data, review)
+                alternate = recovery_plan(session, state, batch, task, data, review, independent=True)
             elif not review['complete'] and retry_verification(session, state, batch, task, review):
                 continue
         if alternate or (can_repair and not stop_reason):
-            task['repair_evidence'] = repair_evidence(review, tree)
+            evidence = repair_evidence(review, tree)
+            prior_seen = task.get('repair_evidence', {}).get('seen_blockers', [] if not task['repairs'] else None)
+            rows = review.get('repair_basis') or []
+            if (automatic(batch) and task['repairs'] < MAX_TASK_REPAIRS and prior_seen is not None
+                    and len(rows) == len(review['blocking']) and all(row.get('reproducer') for row in rows)):
+                evidence['seen_blockers'] = sorted(blocker_ids(review).union(prior_seen))
+            task['repair_evidence'] = evidence
             emit('progress', message=f"Owner task {task['id']}: automatic repair {task['repairs'] + 1}.")
             task['trace_result'] = session_trace.decision('repair_allocated', sources=[task.get('trace_result')], key=f"{batch['id']}:{task['id']}:{task['repairs']}")
             task["repairs"] += 1  # Persist before launching; crashes do not grant extra repairs.
@@ -828,11 +896,14 @@ def plan_tasks(session, state, batch, keys, recovery=None):
     items = session.items(state, keys)
     correction = None
     if recovery is None:
-        rejected = batch.get("plan_rejections", [])
-        correction = {k: rejected[-1][k] for k in ("plan", "error")} if rejected else None
+        rejected = next(reversed(batch.get("plan_rejections", [])), None)
+        if rejected and not rejected.get('recovery') and not (isinstance(rejected['plan'], dict) and 'decision' in rejected['plan']):
+            correction = {k: rejected[k] for k in ("plan", "error")}
         # Resume also explains a previous rejected plan, including pre-upgrade runs.
         for attempt in reversed(batch["attempts"]):
             if attempt.get("role") == "plan" and isinstance(attempt.get("result"), dict):
+                if "decision" in attempt["result"]:
+                    break  # A recovery proposal answered a different planning question.
                 try:
                     validate_plan(attempt["result"], items)
                 except ApiError as exc:
@@ -865,7 +936,8 @@ def plan_tasks(session, state, batch, keys, recovery=None):
         try:
             plan = owner_reports.invoke(session, state, batch, "plan", data)
             tasks = validate_plan(plan, items, recovery=recovery)
-            if recovery and plan['decision'] == 'repeated_failure' and not recovery['previous_approaches']:
+            if (recovery and plan['decision'] == 'repeated_failure'
+                    and not any('plan' in entry for entry in recovery['previous_approaches'])):
                 raise ApiError('invalid_plan', 'Try an alternative plan before declaring a repeated failure.')
             return plan, tasks
         except ApiError as exc:
@@ -876,7 +948,7 @@ def plan_tasks(session, state, batch, keys, recovery=None):
             correction = {"plan": plan, "error": str(exc)}
             if batch.get('execution_trace_version') == 2:
                 session_trace.decision('format_correction', sources=[session_trace.marked('last_failed')], summary=str(exc), key=f"{batch['id']}:{len(batch.get('plan_rejections', []))}")
-            batch.setdefault("plan_rejections", []).append({**copy.deepcopy(correction), "at": now()})
+            batch.setdefault("plan_rejections", []).append({**copy.deepcopy(correction), "at": now(), "recovery": bool(recovery)})
             session.save(state)
             if repeated_conflict:
                 raise

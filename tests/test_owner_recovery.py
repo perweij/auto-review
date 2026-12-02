@@ -433,6 +433,95 @@ class RecoveryTest(unittest.TestCase):
         self.assertEqual(['review'], [role for role, _ in self.t.calls])
         self.assertTrue(self.t.calls[0][1].get('scope'))
 
+    def test_located_task_repair_resumes_once_and_spends_one_recovery_slot(self):
+        fixes, reviews, plans = [], [], []
+        original = owner_fixes.dispatch_repair
+        def model(session, state, batch, role, data):
+            report = self.t.model(session, state, batch, role, data)
+            if role == 'plan':
+                if data.get('automatic_recovery'):
+                    plans.append(copy.deepcopy(data['automatic_recovery']['plan_budget']))
+                    report.update(decision='repair', basis='Try an alternative to the failed direct repair')
+                return report
+            if 'task' not in data:
+                return report
+            report['case_results'] = []
+            if role == 'fix':
+                fixes.append(data)
+                if data.get('repair_focus'):
+                    self.assertEqual('eligible-session', batch['tasks'][0]['fixer_session'])
+                batch['tasks'][0]['fixer_session'] = 'eligible-session'
+                (Path(state['worktree']) / 'source.txt').write_text(f'candidate {len(fixes)}\n')
+                batch['checkpoint'] = owner_git.checkpoint(session, state, 'candidate')
+                return report
+            defects = [['one', 'two', 'three'], ['four', 'five'], ['six'], ['six'], []][len(reviews)]
+            self.assertEqual(len(reviews) == 2, bool(data.get('request_fix_location')))
+            reviews.append(batch['checkpoint']['tree'])
+            report.update(assessment='changes_requested' if defects else 'passed', blocking=defects,
+                          repair_basis=[dict(kind='feedback', blocker=b, reference='thread:T1', source='Please fix this',
+                                             scenario='Call the entry point', impact=b, reproducer='Check ' + b,
+                                             direct_fix_path='source.txt') for b in defects])
+            return report
+        def interrupt(session, state, batch, task, data):
+            if data.get('review_directed'):
+                raise ApiError('cancelled', 'Interrupt before launching the direct repair')
+            return original(session, state, batch, task, data)
+        with patch('pr_review.owner_providers.invoke', side_effect=model):
+            with patch.object(owner_fixes, 'dispatch_repair', side_effect=interrupt), self.assertRaises(ApiError):
+                self.t.fix(auto_commit=True)
+            batch = self.t.request('owner-read')['batches'][-1]
+            task = batch['tasks'][0]
+            self.assertTrue(task['recovery_attempts'][0]['pending'])
+            final = self.t.request('owner-fix', batch=batch['id'])['batches'][-1]
+        task_after = final['tasks'][0]
+        self.assertEqual(task['before'], task_after['before'])
+        self.assertEqual('complete', task_after['status'])
+        self.assertEqual(5, len(set(reviews)))
+        direct = [d for d in fixes if d.get('repair_focus')]
+        self.assertEqual([['six']], [d['review_findings']['blocking'] for d in direct])
+        self.assertFalse(direct[0].get('recovery_plan'))
+        self.assertEqual([dict(this_plan=2, limit=owner_fixes.MAX_RECOVERY_PLANS)], plans)
+        self.assertFalse(task_after['recovery_attempts'][0]['pending'])
+
+    def test_only_new_grounded_failures_on_a_progressing_task_get_direct_repair(self):
+        session = OwnerSession({'session': self.t.path})
+        (self.t.repo / 'sub').mkdir()
+        (self.t.repo / 'sub' / 'source').write_text('tracked')
+        (self.t.repo / 'link').symlink_to('source.txt')
+        self.t.git('add', 'sub', 'link')
+        tree = self.t.git('write-tree')
+        batch = dict(auto_commit=True, checkpoint=dict(tree=tree))
+        case = dict(id='reader', scenario='Run reader', expected='Returns text', basis='Selected feedback', intent='change')
+        data = dict(feedback=self.t.feedback, verification_cases=[case], repair_scope=dict(pr='Returns text'))
+        row = dict(kind='feedback', reference='thread:T1', source='Please fix this', scenario='Run the reader',
+                   impact='Reader exits early', blocker='Exits early', reproducer='Check the reader', direct_fix_path='sub/source')
+        review = dict(assessment='changes_requested', complete=True, blocking=[row['blocker']], repair_basis=[row],
+                      outcomes=[dict(item='thread:T1', status='fixed')], case_results=[dict(id='reader', status='tested', evidence='OK')])
+        owner_contracts.bind(review, [case], tree)
+        prior = dict(tree='previous', blockers=2, addressed=[], unverified_cases=['reader'], seen_blockers=[])
+        task = dict(repairs=owner_fixes.MAX_TASK_REPAIRS, repair_evidence=prior)
+        def eligible(**kwargs):
+            return owner_fixes.direct_review_repair(session, kwargs.get('batch', batch), kwargs.get('task', task),
+                                                    data, kwargs.get('review', review))
+        self.assertTrue(eligible())
+        for name in ('sub/', 'sub', '../source.txt', 'link', './source.txt', 'unknown', '*', None):
+            with self.subTest(path=name):
+                self.assertFalse(eligible(review=dict(review, repair_basis=[dict(row, direct_fix_path=name)])))
+        for change in (dict(repairs=1), dict(previous_recoveries=[[{}]]), dict(recovery_attempts=[{}]),
+                       dict(repair_evidence=dict(prior, tree=tree)), dict(repair_evidence={k:v for k,v in prior.items() if k != 'seen_blockers'}),
+                       dict(repair_evidence=dict(prior, blockers=1, addressed=['thread:T1'], unverified_cases=[]))):
+            self.assertFalse(eligible(task=dict(task, **change)))
+        for change in (dict(verify_only=True), dict(auto_commit=False), dict(recovery_planning='in flight')):
+            self.assertFalse(eligible(batch=dict(batch, **change)))
+        for change in (dict(case_tree='stale'), dict(case_corrections=[{}]), dict(outcomes=[dict(status='clarify')]),
+                       dict(case_results=[dict(id='reader', status='failed', evidence='Still failing')]),
+                       dict(case_results=[dict(id='reader', status='unavailable', evidence='Missing dependencies')]),
+                       dict(blocking=['Exits early','Other']), dict(repair_basis=[dict(row, source='Different request')])):
+            self.assertFalse(eligible(review=dict(review, **change)))
+        earlier = dict(review, blocking=['Another description'])
+        older_probes = dict(prior, seen_blockers=sorted(owner_fixes.blocker_ids(earlier)))
+        self.assertFalse(eligible(task=dict(task, repair_evidence=older_probes)))
+
     def test_restart_before_alternate_fixer_uses_saved_plan(self):
         original = owner_fixes.dispatch_repair
         replans = []

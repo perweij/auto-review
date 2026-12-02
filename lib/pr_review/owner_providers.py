@@ -41,10 +41,12 @@ REVIEW = obj({"summary": TEXT, "outcomes": OUTCOMES, "checks": STRINGS, "case_re
 def output_schema(role, keys, *, recovery=None):
     schema = copy.deepcopy(PLAN if role == "plan" else REVIEW if role == "review" else RESULT)
     if recovery:
-        if 'progress_review' in recovery:
-            task = schema['properties']['tasks']['items']
-            del task['properties']['verification_cases']
-            task['required'].remove('verification_cases')
+        task = schema['properties']['tasks']['items']
+        cases = task['properties'].pop('verification_cases')
+        task['required'].remove('verification_cases')
+        if 'progress_review' not in recovery and not recovery.get('combined'):
+            task['properties']['additional_verification_cases'] = cases
+            task['required'].append('additional_verification_cases')
         schema['properties']['decision'] = {'type': 'string', 'enum': ['repair', 'clarify', 'repeated_failure']}
         schema['properties']['basis'] = TEXT
         schema['required'].extend(['decision', 'basis'])
@@ -201,9 +203,11 @@ def context_prompt(instructions, context, directory, *, materialize=False):
                 context[full] = history
                 background.add(full)
                 recovery[field] = [
-                    dict(tree=entry['tree'], basis=entry['plan']['basis'],
-                         approach=[step['rationale'] for step in entry['plan']['tasks']],
-                         blockers=entry['evidence']['blocking'])
+                    (dict(tree=entry['tree'], review_directed=True, blockers=entry['evidence']['blocking'])
+                     if entry.get('review_directed') else
+                     dict(tree=entry['tree'], basis=entry['plan']['basis'],
+                          approach=[step['rationale'] for step in entry['plan']['tasks']],
+                          blockers=entry['evidence']['blocking']))
                     for entry in history]
     for number, (key, value) in enumerate(context.items()):
         # Lists are split by item so a batch's complete feedback/history need
@@ -306,8 +310,9 @@ def _invoke(session, state, batch, role, context, failed_resume=None):
     recovery = context.get('automatic_recovery', {})
     shape = output_schema(role, keys, recovery=recovery)
     scoped = role == 'review' and 'repair_scope' in context
+    direct_fix_location = scoped and context.get('request_fix_location', False)
     if scoped:
-        owner_scope.extend_schema(shape)
+        owner_scope.extend_schema(shape, task_check=direct_fix_location)
         shape['properties']['observations'] = STRINGS
         shape['required'].append('observations')
     write_json(schema, shape)
@@ -390,6 +395,8 @@ def _invoke(session, state, batch, role, context, failed_resume=None):
                          "evidence and inspect them before running focused checks.\n")
     if scoped:
         instructions += owner_scope.POLICY + "\n"
+    if direct_fix_location:
+        instructions += owner_scope.DIRECT_FIX_POLICY + "\n"
     task = None
     saved = {}
     if role == 'fix' and batch.get('reuse_fixer') and context.get('task'):

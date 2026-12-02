@@ -577,7 +577,13 @@ a defect enters the bounded repair pass; an unavailable test environment pauses
 for verification to be retried. Resuming an unchanged rejection passes the saved
 findings to the fixer if a repair remains. With **Auto commit**, Owner retries an incomplete check on the saved candidate and
 requests an alternative plan when direct repairs run out. It records the approaches
-tried. A task or the combined patch gets up to three alternative plans. After that,
+tried. Each task and the combined patch have three recovery attempts. On the first
+task recovery, Owner can send the independent review directly to the fixer if the
+last repair made measurable progress and each remaining blocker has a new focused
+check, an original requirement or feedback citation, and a tracked file to fix.
+The repair still receives an independent check. Repeated failures and combined
+repairs go through planning. Recovery plans refer to retained verification cases
+by ID. Only ordinary task recovery can propose additional cases. After the three attempts,
 Owner focuses further repairs on failed cases, defects supported by original
 requirements, and regressions of supported behavior. Other findings stay visible
 as observations. A repeated repair, or a fixer call lasting five minutes or more,

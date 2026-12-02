@@ -786,6 +786,21 @@ class OwnerTest(unittest.TestCase):
         self.assertEqual(self.calls[0][0], "plan")
         self.assertIn("shared -> thread:T1", self.calls[0][1]["plan_correction"]["error"])
 
+    def test_recovery_proposal_does_not_supply_an_explicit_plan_correction(self):
+        with patch("pr_review.owner_providers.preflight", side_effect=ApiError("offline", "Offline")), self.assertRaises(ApiError):
+            self.fix()
+        session = OwnerSession({"session": self.path})
+        state = session.load()
+        batch = state['batches'][-1]
+        recovery = {'decision': 'repair', 'basis': 'Use the retained contract', 'tasks': []}
+        batch['attempts'].append(dict(role='plan', status='complete', result=recovery))
+        batch['plan_rejections'] = [dict(plan=recovery, error='Obsolete recovery correction')]
+        session.save(state)
+        self.calls.clear()
+        self.request('owner-fix', batch=batch['id'], replan=True)
+        self.assertEqual('plan', self.calls[0][0])
+        self.assertNotIn('plan_correction', self.calls[0][1])
+
     def test_plan_correction_stops_if_feedback_changes(self):
         def invalid(*args):
             result = self.model(*args)
@@ -2139,8 +2154,9 @@ class OwnerTest(unittest.TestCase):
     def test_large_repair_keeps_prior_work_available_on_demand(self):
         entry = dict(tree='candidate', plan={'basis': 'Preserve retry', 'tasks': [{'rationale': 'Check the lock'}]},
                      evidence={'blocking': ['Locked'], 'checks': ['original command']})
+        direct = dict(tree='earlier', review_directed=True, evidence={'blocking': ['Located defect']})
         data = dict(task_diff='focused', batch_diff='full', completed_tasks=['done'],
-                    automatic_recovery={'previous_approaches': [entry]})
+                    automatic_recovery={'previous_approaches': [entry, direct]})
         with tempfile.TemporaryDirectory() as tmp, patch.object(owner_providers, 'INLINE_CONTEXT_CHARS', 1):
             _, root = owner_providers.context_prompt('Instructions', data, Path(tmp))
             entries = {row['field']: row for row in read_json(root / 'index.json')}
@@ -2151,7 +2167,9 @@ class OwnerTest(unittest.TestCase):
             self.assertEqual(read_json(entries['full_previous_approaches']['files'][0]), entry)
             concise = read_json(entries['automatic_recovery']['files'][0])
             self.assertEqual(concise['previous_approaches'][0]['blockers'], ['Locked'])
-            self.assertEqual(data['automatic_recovery']['previous_approaches'], [entry])
+            self.assertTrue(concise['previous_approaches'][1]['review_directed'])
+            self.assertEqual(concise['previous_approaches'][1]['blockers'], ['Located defect'])
+            self.assertEqual(data['automatic_recovery']['previous_approaches'], [entry, direct])
 
     def test_orphaned_attempt_is_recorded_and_not_blindly_replayed(self):
         self.fix()

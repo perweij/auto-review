@@ -1,5 +1,6 @@
 """Evidence required before a standalone Owner review can authorize more work."""
 import json
+from pathlib import PurePosixPath
 
 from .common import ApiError
 from .owner_state import feedback_body
@@ -36,6 +37,13 @@ POLICY = (
 )
 
 
+DIRECT_FIX_POLICY = (
+    "For direct_fix_path, give the repository-relative source file for a local repair only if the probe "
+    "establishes a new, actionable defect and a fix can preserve the retained expectations. Use null when "
+    "a previous repair failed the same probe, evidence is incomplete, or choosing an approach needs planning. "
+)
+
+
 def contract(batch):
     return batch.get('repair_scope', {'version': 1, 'baseline': batch['baseline']})
 
@@ -47,9 +55,11 @@ def remember_observations(batch, report):
         batch['scope_observations'] = list(dict.fromkeys([*earlier, *report['observations']]))
 
 
-def extend_schema(schema):
+def extend_schema(schema, *, task_check=False):
     text = {'type': 'string'}
     fields = {k: text for k in ('blocker', 'reference', 'source', 'scenario', 'impact', 'reproducer')}
+    if task_check:
+        fields['direct_fix_path'] = {'type': ['string', 'null']}
     fields['kind'] = {'type': 'string', 'enum': ['feedback', 'requirement', 'regression']}
     schema['properties']['repair_basis'] = {'type': 'array', 'items': {
         'type': 'object', 'properties': fields, 'required': list(fields), 'additionalProperties': False}}
@@ -125,3 +135,26 @@ def check_repeat_scope(rows, data):
             raise ApiError('invalid_result', 'Repeated repair needs a verbatim supporting feedback quote for '
                            + ', '.join(invalid) + '. Record unsupported concerns as observations.',
                            repair_scope=True, invalid_feedback_citations=invalid)
+
+
+def located_repair(session, tree, rows, blockers, data):
+    """Use only fully attributed, independently replayable blockers on tracked source."""
+    try:
+        validate(rows, blockers, data['repair_scope'], [item['key'] for item in data['feedback']], require_reproducer=True)
+    except ApiError:
+        return False
+    refs = sources(data)
+    for row in rows:
+        if not cited(row['reference'], row['source'], refs):
+            return False
+        name = row.get('direct_fix_path')
+        if not isinstance(name, str) or not name.strip() or '\0' in name:
+            return False
+        path = PurePosixPath(name)
+        if path.is_absolute() or '..' in path.parts or str(path) != name:
+            return False
+        result = session.repo.git('--literal-pathspecs', 'ls-tree', '--full-tree', '-z', tree, '--', name, check=False)
+        metadata, _, listed = result.stdout.partition('\t')
+        if result.returncode or listed != name + '\0' or not metadata.startswith(('100644 blob ', '100755 blob ')):
+            return False
+    return True

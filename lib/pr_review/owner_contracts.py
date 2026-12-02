@@ -61,7 +61,8 @@ def recovery_cases(task, plan):
     existing = {case['id'] for case in original}
     additions = {}
     for step in plan['tasks']:
-        for case in cases(step.get('verification_cases', [])):
+        # Pending plans from older sessions store additions alongside retained cases.
+        for case in cases(step.get('additional_verification_cases', step.get('verification_cases', []))):
             if case['id'] in existing:
                 continue
             if additions.setdefault(case['id'], case) != case:

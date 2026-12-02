@@ -1,11 +1,12 @@
 Planner verification cases:
-When automatic_recovery.progress_review is present, the controller supplies the retained
-case definitions to the fixer. Assess their exact IDs in case_compatibility.
-Describe the focused check in the task rationale and omit task verification_cases.
-For other plans, reuse existing cases and provide at most eight verification_cases
-per task, each with a stable id, scenario, expected behavior, supporting basis,
-and preserve/change intent. An empty list is
-allowed when no additional case is useful; broad compatibility work needs explicit
+During automatic recovery, the controller retains every existing case definition.
+Use its exact ID in case_compatibility and explain how the repair affects its expected
+behavior. For ordinary task recovery, put only genuinely new cases with unused IDs
+in additional_verification_cases. Use [] when none are needed. For combined recovery
+or progress review, describe the focused check in the task rationale.
+For initial and explicit plans, provide up to eight verification_cases per task with
+stable IDs, scenario, expected behavior, supporting basis, and preserve/change intent.
+Broad compatibility work needs explicit
 representative cases derived from requirements and public entry points. Start
 with the smallest case that distinguishes the reported defect from a correct
 implementation. Add another when it verifies a distinct supported behavior.

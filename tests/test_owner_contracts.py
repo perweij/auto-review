@@ -142,7 +142,12 @@ class ContractTest(unittest.TestCase):
         self.assertFalse(task_schema['additionalProperties'])
         self.assertEqual(['first/explicit', 'second/explicit'], schema['case_compatibility']['required'])
         ordinary = owner_providers.output_schema('plan', ['a'], recovery=dict(verification_cases=retained))
-        self.assertIn('verification_cases', ordinary['properties']['tasks']['items']['required'])
+        self.assertIn('additional_verification_cases', ordinary['properties']['tasks']['items']['required'])
+        self.assertNotIn('verification_cases', ordinary['properties']['tasks']['items']['properties'])
+        for mode in (recovery, dict(verification_cases=retained, combined=True)):
+            fields = owner_providers.output_schema('plan', ['a'], recovery=mode)['properties']['tasks']['items']['properties']
+            self.assertNotIn('additional_verification_cases', fields)
+            self.assertNotIn('verification_cases', fields)
 
         task = dict(id='repair', rationale='Replay the failed check', depends_on=[], items=['a'],
                     expected=[dict(item='a', outcome='Explicit choice wins')])
@@ -156,6 +161,37 @@ class ContractTest(unittest.TestCase):
             owner_fixes.validate_plan(dict(plan, tasks=[dict(task, verification_cases=[case('extra')])]),
                                       items, recovery=recovery)
         self.assertTrue(err.exception.details['contract_conflict'])
+
+    def test_recovery_additions_are_checked_across_steps_before_dispatch(self):
+        from pr_review import owner_fixes
+        retained, new = case('existing'), case('extra')
+        recovery = dict(verification_cases=[retained])
+        items = [dict(key=k) for k in ('a', 'b')]
+        steps = [dict(id=k, items=[k], depends_on=[], rationale='Replay the check',
+                      expected=[dict(item=k, outcome='fixed')], additional_verification_cases=[new]) for k in ('a', 'b')]
+        plan = dict(decision='repair', basis='New check', tasks=steps,
+                    case_compatibility={'existing': dict(effect='preserved', behavior=retained['expected'])})
+        steps[0]['additional_verification_cases'].append(retained)
+        owner_fixes.validate_plan(plan, items, recovery=recovery)
+        self.assertEqual([retained, new], contracts.recovery_cases(recovery, plan))
+        for conflict in (dict(new, expected='Different'), dict(retained, intent='change')):
+            steps[1]['additional_verification_cases'] = [conflict]
+            with self.assertRaises(ApiError) as err:
+                owner_fixes.validate_plan(plan, items, recovery=recovery)
+            self.assertTrue(err.exception.details['contract_conflict'])
+        for step in steps:
+            step['additional_verification_cases'] = []
+        for mode in ({'combined': True}, {'progress_review': {}}):
+            owner_fixes.validate_plan(plan, items, recovery={**recovery, **mode})
+            steps[1]['additional_verification_cases'] = [new]
+            with self.assertRaises(ApiError):
+                owner_fixes.validate_plan(plan, items, recovery={**recovery, **mode})
+            steps[1]['additional_verification_cases'] = []
+        old = copy.deepcopy(plan)
+        for step in old['tasks']:
+            del step['additional_verification_cases']
+            step['verification_cases'] = [retained, new]
+        self.assertEqual([retained, new], contracts.recovery_cases(recovery, old))
 
     def test_provider_schemas_use_same_cases_and_evidence(self):
         for role in ('plan','fix','review'):
