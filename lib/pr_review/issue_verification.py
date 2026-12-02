@@ -4,12 +4,16 @@ This is separate from model verification policy. A fresh candidate checkout bind
 launch-time source to a Git tree; before/after integrity checks reject modifications.
 It uses the host development environment, not a security sandbox or CI attestation.
 """
+from __future__ import annotations
+
 import copy
+from dataclasses import dataclass
 import json
 import os
 from pathlib import Path
 import re
 import shlex
+import tempfile
 import time
 from types import SimpleNamespace
 import uuid
@@ -25,9 +29,28 @@ MAX_SECONDS = 1800
 MAX_LOG_BYTES = 16 * 1024 * 1024
 
 
+@dataclass
+class Check:
+    argv: list[str]
+    environment: dict[str, str]
+    tool_argv: list[str]
+    directory: Path
+    project: str | None
+
+    def profile_project(self, profile):
+        if self.project is not None:
+            return self.project
+        matches = [name for name, spec in profile['projects'].items()
+                   if Path(spec['directory']) == self.directory]
+        if len(matches) != 1:
+            raise ApiError('verify_environment', f'Expected one profile project for {self.directory}. '
+                           'Specify pr-review-check PROJECT in the approved check.')
+        return matches[0]
+
+
 def parse_command(command):
     """A small argv-only test command grammar: no shell, pipelines or expansion."""
-    if not isinstance(command, str) or len(command) > 8192 or any(c in command for c in '\n\r;|&<>`$'):
+    if not isinstance(command, str) or len(command) > 8192 or any(c in command for c in '\0\n\r;|&<>`$'):
         return None
     try:
         args = shlex.split(command)
@@ -43,11 +66,29 @@ def parse_command(command):
         environment[name] = value
     if not args or any('smoke' in a.lower() for a in args):
         return None
-    wrapper = []
+    argv = args
+    project = None
+    directory = Path('.')
     if args[0] == 'pr-review-check':
         if len(args) < 3 or not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9_.-]*', args[1]):
             return None
-        wrapper, args = args[:2], args[2:]
+        project, args = args[1], args[2:]
+    elif args[:2] == ['uv', 'run']:
+        args = args[2:]
+        seen = set()
+        while args and args[0] in ('--no-sync', '--directory'):
+            flag, args = args[0], args[1:]
+            if flag in seen:
+                return None
+            seen.add(flag)
+            if flag == '--directory':
+                if not args or not args[0] or args[0].startswith('-'):
+                    return None
+                directory, args = Path(args[0]), args[1:]
+                if directory.is_absolute() or '..' in directory.parts:
+                    return None
+        if not args:
+            return None
     program = args[0]
     if re.fullmatch(r'python(?:3(?:\.\d+)?)?', program):
         valid = len(args) >= 3 and args[1] == '-m' and args[2] in ('unittest', 'pytest')
@@ -56,8 +97,8 @@ def parse_command(command):
     elif program == 'make':
         valid = len(args) > 1 and all(re.fullmatch(r'(?:check|test|lint|verify)(?:[-_][A-Za-z0-9_-]+)?', a) for a in args[1:])
     else:
-        valid = False
-    return (wrapper + args, environment) if valid else None
+        valid = args in (['ruff', 'check'], ['ruff', 'format', '--check'], ['ty', 'check'])
+    return Check(argv, environment, args, directory, project) if valid else None
 
 
 def approved_commands(session, state):
@@ -185,7 +226,8 @@ def collect(session, state, batch, blockers):
         remaining = MAX_SECONDS - sum(r.get('elapsed_seconds', r.get('timeout', 0)) for r in current)
         if remaining <= 0:
             break
-        args, overrides = parse_command(command)
+        check = parse_command(command)
+        args, overrides = check.argv, check.environment
         candidate = owner_git.review_commit(session, tree, batch['baseline'])
         candidate['baseline_ref'] = batch.get('baseline_ref') or owner_git.pin_commit(session, batch['baseline'])
         directory = session.path / 'verification' / uuid.uuid4().hex
@@ -222,23 +264,22 @@ def collect(session, state, batch, blockers):
             env.update(overrides)
             env['PATH'] = isolation._safe_path(env.get('PATH', ''))
             profile = batch.get('environment_profile')
+            cwd = run.checkout_path(stage)
             if profile:
-                import tempfile
+                name = check.profile_project(profile)
                 from . import environment
+                uv_projects = {key for key, spec in profile['projects'].items() if 'uv_sync' in spec}
+                # A suite can invoke uv again from a sibling project's directory.
+                cross_project = len(uv_projects) > 1 and name in uv_projects and check.tool_argv[0] not in ('ruff', 'ty')
                 private = tempfile.TemporaryDirectory(dir=directory)
                 report = environment.prepare(profile, session.repo.project, run.checkout_path(stage),
                                              Path(private.name), directory / 'environment', env,
-                                             remaining=remaining - (time.monotonic() - started), test_overrides=overrides)
+                                             remaining=remaining - (time.monotonic() - started), test_overrides=overrides,
+                                             selected_projects=uv_projects if cross_project else {name},
+                                             checkout_uv_project=name if cross_project else None)
                 run.verify_checkout(stage, 'after preparation')
                 value['environment_profile_hash'] = report['profile']
-                if args[0] == 'pr-review-check':
-                    name = args[1]
-                else:
-                    roots = [k for k, spec in profile['projects'].items() if Path(spec['directory']) == Path('.')]
-                    if len(roots) != 1:
-                        raise ApiError('verify_environment', 'Specify pr-review-check PROJECT in the approved check.')
-                    name = roots[0]
-                    args = ['pr-review-check', name, *args]
+                args = ['pr-review-check', name, *check.tool_argv]
                 if report['projects'].get(name, {}).get('status') != 'ready':
                     record['environment_setup_failed'] = name
                     raise ApiError('verify_environment', f'Project {name} unavailable. See {directory}/environment/report.json')
@@ -247,12 +288,21 @@ def collect(session, state, batch, blockers):
                 runtime_project = json.loads((Path(private.name) / 'bin/projects.json').read_text())[name]
                 value['expanded_argv'] = runtime_project['prefix'] + args[2:]
                 value['cwd'] = runtime_project['cwd']
-            elif args[0] == 'pr-review-check':
+            elif check.project is not None:
                 raise ApiError('verify_environment', 'The approved command requires an environment profile.')
+            elif args[0] == 'uv':
+                cwd = (cwd / check.directory).resolve()
+                if not cwd.is_dir() or not cwd.is_relative_to(run.checkout_path(stage).resolve()):
+                    raise ApiError('verify_environment', 'uv project directory must exist inside the candidate checkout.')
+                # uv otherwise honors the caller's directory and project over this checkout.
+                env.pop('UV_WORKING_DIR', None)
+                env.pop('UV_PROJECT', None)
+                args = ['uv', 'run', '--no-sync', '--no-python-downloads', *check.tool_argv]
+                value['cwd'] = str(cwd)
             argv = [isolation._executable(args[0], env['PATH']), *args[1:]]
             value['argv'] = argv
             emit('progress', message=f'Collecting verification evidence for candidate {tree[:12]}: {command}')
-            result = processes.run(argv, cwd=run.checkout_path(stage), env=env, timeout=max(0, remaining - (time.monotonic() - started)),
+            result = processes.run(argv, cwd=cwd, env=env, timeout=max(0, remaining - (time.monotonic() - started)),
                                    stdout_path=directory / 'stdout.log', stderr_path=directory / 'stderr.log',
                                    max_output_bytes=MAX_LOG_BYTES, stage='issue-verification')
             value.update(exit_code=result.returncode,

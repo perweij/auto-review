@@ -1447,12 +1447,24 @@ and the implementation session are reused. Failed checks still require assessmen
 they never produce automatic acceptance.
 
 Automatic collection supports `python[3] -m unittest`, `python[3] -m pytest`,
-`pytest`, and ordinary `make check/test/lint/verify` targets (including suffixes such
-as `check-backend`). A small set of Python/locale environment assignments is
-supported. Shell pipelines, arbitrary scripts, installs and smoke commands are
-not selected. Missing dependencies are reported; nothing is installed and no
-paid providers are launched by the collector. Tests run in the existing host
-or container environment; the disposable checkout is not a security sandbox.
+`pytest`, ordinary `make check/test/lint/verify` targets (including suffixes such
+as `check-backend`), `ruff check`, `ruff format --check` and `ty check`.
+Checks can use `uv run` with optional `--directory PATH` and `--no-sync`.
+For example, `uv run --directory tools/quality --no-sync pytest` selects the
+profile project for `tools/quality`, while `uv run ruff check` selects the
+project for the checkout root. The directory must match one profile project.
+The collector runs the check through the selected project's configured prefix.
+For test suites using locked uv projects, it prepares the profile's other uv
+projects in the same disposable checkout. A test that starts `uv run` from
+another project's directory picks up that project's dependencies. Ruff and ty
+prepare only their selected project. The receipt records the approved command, expanded arguments, working
+directory and exit status. Without a profile, uv runs in the selected candidate
+directory with dependency syncing and Python downloads disabled.
+
+A small set of Python/locale environment assignments is supported. Shell
+pipelines, arbitrary scripts, install commands and smoke commands are excluded.
+Missing dependencies are reported. Collection launches no paid providers.
+Checks run in the host or container environment in a disposable checkout.
 
 There are at most four commands and 30 minutes total per candidate and explicit
 verification round, with 16 MiB of combined output per command. Existing active

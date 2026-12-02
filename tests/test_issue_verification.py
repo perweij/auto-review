@@ -1,5 +1,7 @@
 """Controller verification fills evidence gaps without another implementation turn."""
 import json
+import os
+import sys
 from contextlib import nullcontext
 from pathlib import Path
 import unittest
@@ -69,6 +71,76 @@ class VerificationRecoveryTest(ScriptedProviders, unittest.TestCase):
         self.assertEqual(receipt['project'], 'checks')
         self.assertEqual(receipt['expanded_argv'], ['python3', '-m', 'unittest', 'test_verification_case'])
         self.assertEqual(len(receipt['environment_profile_hash']), 64)
+
+    def fake_uv(self):
+        bindir = self.session.path / 'test-tools'
+        bindir.mkdir()
+        executable = bindir / 'uv'
+        executable.write_text(f'#!{sys.executable}\nimport json, os, sys\n'
+                              'assert "UV_WORKING_DIR" not in os.environ and "UV_PROJECT" not in os.environ\n'
+                              'print(json.dumps([os.getcwd(), sys.argv[1:]]))\n'
+                              'sys.exit(17 if sys.argv[-2:] == ["ty", "check"] else 0)\n')
+        executable.chmod(0o755)
+        return patch.dict(os.environ, PATH=str(bindir) + os.pathsep + os.environ['PATH'])
+
+    def test_approved_uv_blockers_run_in_their_candidate_projects(self):
+        from pr_review import owner_import
+        commands = ['uv run --directory tools/quality --no-sync pytest', 'uv run ruff check',
+                    'uv run ruff format --check', 'uv run ty check']
+        owner_import.from_issue(self.session,
+            {'revision': 2, 'body': '## Verification\nRun ' + ', '.join(f'`{cmd}`' for cmd in commands) + '.',
+             'acceptance': ['Both work together']},
+            {'title': 'Checks', 'html_url': 'https://github.com/org/repo/issues/12'}, 'workflow')
+        state, batch = self.pending()
+        projects = {'athena': {'directory': '.', 'uv_sync': {}},
+                    'quality': {'directory': 'tools/quality', 'uv_sync': {}},
+                    'unused': {'directory': 'missing'}}
+        for name in ('athena', 'quality'):
+            directory = Path(state['worktree']) / projects[name]['directory']
+            directory.mkdir(parents=True, exist_ok=True)
+            for filename in ('pyproject.toml', 'uv.lock'):
+                (directory / filename).touch()
+        batch['checkpoint'] = owner_git.checkpoint(self.session, state, 'uv projects')
+        batch['environment_profile'] = {'version': 1, 'projects': projects}
+        blockers = [{'command': cmd, 'category': 'evidence'} for cmd in commands]
+        with self.fake_uv():
+            self.assertTrue(issue_verification.collect(self.session, state, batch, blockers))
+            self.assertFalse(issue_verification.collect(self.session, state, batch, blockers))
+        receipts = issue_verification.index(batch)
+        self.assertEqual(commands, [r['command'] for r in receipts])
+        self.assertEqual([0, 0, 0, 17], [r['exit_code'] for r in receipts])
+        self.assertEqual('failed', receipts[-1]['status'])
+        expected = [('quality', ['pytest']), ('athena', ['ruff', 'check']),
+                    ('athena', ['ruff', 'format', '--check']), ('athena', ['ty', 'check'])]
+        for receipt, (name, tool) in zip(receipts, expected):
+            self.assertEqual(receipt['project'], name)
+            self.assertEqual(receipt['project_directory'], projects[name]['directory'])
+            self.assertEqual(receipt['candidate']['tree'], batch['checkpoint']['tree'])
+            self.assertEqual(receipt['source_check'], 'verified')
+            self.assertEqual(receipt['expanded_argv'], ['uv', 'run', '--no-sync', *tool])
+            cwd, argv = json.loads(Path(receipt['stdout']['path']).read_text())
+            self.assertEqual(cwd, receipt['cwd'])
+            self.assertEqual(argv, receipt['expanded_argv'][1:])
+            artifacts = Path(receipt['manifest']).parent
+            self.assertEqual(Path(cwd), artifacts / 'stages/check/checkout' / projects[name]['directory'])
+            report = json.loads((artifacts / 'environment/report.json').read_text())
+            self.assertEqual({'athena', 'quality'} if tool == ['pytest'] else {name}, set(report['projects']))
+
+    def test_unprofiled_uv_uses_the_declared_directory_and_skips_sync(self):
+        self.command_text = 'uv run --directory subproject ty check'
+        state, batch = self.pending()
+        directory = Path(state['worktree']) / 'subproject'
+        directory.mkdir()
+        (directory / 'pyproject.toml').touch()
+        batch['checkpoint'] = owner_git.checkpoint(self.session, state, 'with subproject')
+        with self.fake_uv(), patch.dict(os.environ, UV_WORKING_DIR=state['worktree'], UV_PROJECT=state['worktree']):
+            self.assertTrue(self.collect(state, batch))
+        receipt, = issue_verification.index(batch)
+        cwd, argv = json.loads(Path(receipt['stdout']['path']).read_text())
+        self.assertEqual(Path(cwd), Path(receipt['manifest']).parent / 'stages/check/checkout/subproject')
+        self.assertEqual(receipt['cwd'], cwd)
+        self.assertEqual(['run', '--no-sync', '--no-python-downloads', 'ty', 'check'], argv)
+        self.assertEqual(('failed', 17), (receipt['status'], receipt['exit_code']))
 
     def test_real_approved_paragraph_collects_without_a_selection_mock(self):
         from pr_review import owner_import
@@ -244,6 +316,15 @@ class CommandSelectionTest(unittest.TestCase):
             self.assertEqual({'make check-backend', 'python3 -m unittest package.test_case', 'pytest -k "not slow"'},
                              issue_verification.approved_commands(None, None))
 
+    def test_uv_requires_an_unambiguous_project_directory(self):
+        command = issue_verification.parse_command('uv run --no-sync --directory ./tools/quality pytest')
+        projects = {'root': {'directory': '.'}}
+        with self.assertRaisesRegex(ApiError, 'tools/quality'):
+            command.profile_project({'projects': projects})
+        projects.update(a={'directory': 'tools/quality'}, b={'directory': './tools/quality'})
+        with self.assertRaisesRegex(ApiError, 'tools/quality'):
+            command.profile_project({'projects': projects})
+
     def test_only_literal_supported_approved_checks_are_selected(self):
         document = {'text': '## Verification\nRun `make check-backend` and `PYTHONPATH=lib:tests python3 -m unittest test_api`.\n'
                            '```sh\npytest tests\nmake smoke\nmake check; echo extra\n```\n'
@@ -257,6 +338,9 @@ class CommandSelectionTest(unittest.TestCase):
         for command in ('make smoke', 'make check; echo bad', 'make check | tee log', 'make check && true',
                         'HOME=/tmp make check', 'PATH=/tmp make check', 'PYTHONPATH=/tmp python3 -m unittest',
                         'python3 -c "print(1)"', 'make -f /tmp/Makefile check', 'make check$(touch bad)',
-                        '/tmp/pytest', 'npm install', 'pytest `pwd`'):
+                        '/tmp/pytest', 'npm install', 'pytest `pwd`', 'uv sync', 'uv run', 'uv run --script test.py',
+                        'uv run --with ruff ruff check', 'uv run --directory ../elsewhere pytest',
+                        'uv run --directory /tmp pytest', 'uv run --directory', 'uv run python -c "print(1)"',
+                        'uv run ruff check --fix', 'uv run ruff format', 'uv run ty check | tail -8'):
             with self.subTest(command=command):
                 self.assertIsNone(issue_verification.parse_command(command))

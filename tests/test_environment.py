@@ -139,6 +139,30 @@ class VerificationEnvironmentTest(unittest.TestCase):
                            env=env, check=True)
         self.assertFalse((self.quality / '.venv').exists())
 
+    @unittest.skipUnless(shutil.which('uv'), 'requires uv')
+    def test_nested_uv_run_uses_the_second_projects_locked_environment(self):
+        projects = {'root': {'directory': '.', 'uv_sync': {}},
+                    'quality': {'directory': 'tools/quality', 'uv_sync': {}}}
+        for name, spec in projects.items():
+            cwd = self.checkout / spec['directory']
+            (cwd / 'pyproject.toml').write_text(f'[project]\nname="{name}"\nversion="1"\nrequires-python=">=3.9"\n')
+            subprocess.run(['uv', 'lock', '--offline', '--python', sys.executable], cwd=cwd, check=True)
+        private = self.root / 'private'
+        private.mkdir()
+        report = environment.prepare({'version': 1, 'projects': projects}, self.project, self.checkout,
+                                     private, self.root / 'logs', self.env, checkout_uv_project='quality')
+        self.assertTrue(all(p['status'] == 'ready' for p in report['projects'].values()), report)
+        # Match a quality test launching a helper with the root application's dependencies.
+        script = ('import subprocess, sys; print(sys.prefix, flush=True); '
+                  'subprocess.run(["uv", "run", "--no-sync", "python", "-c", "import sys; print(sys.prefix)"], '
+                  'cwd=sys.argv[1], check=True)')
+        output = subprocess.check_output(['pr-review-check', 'quality', 'python', '-c', script, str(self.checkout)],
+                                         env=self.env, text=True)
+        quality_env, root_env = map(Path, output.splitlines())
+        self.assertEqual(self.quality, quality_env.parent)
+        self.assertEqual(self.checkout, root_env.parent)
+        self.assertEqual(quality_env.name, root_env.name)
+
     def test_uv_install_flags_and_invalid_recipes(self):
         spec = {'directory': '.', 'uv_sync': {'groups': 'all', 'extras': ['search-sync']}}
         self.assertEqual(environment.uv_project(spec)['setup'],

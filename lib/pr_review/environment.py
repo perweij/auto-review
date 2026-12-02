@@ -1,4 +1,5 @@
 """Repository-scoped verification recipes and disposable project environments."""
+from collections import Counter
 import json
 import os
 from pathlib import Path
@@ -7,6 +8,7 @@ import shlex
 import shutil
 import sys
 import time
+import uuid
 
 from .common import ApiError, digest, state_root, read_json
 from .events import emit
@@ -142,7 +144,7 @@ def container_cli(path, controller_env, directory):
     return str(directory) + os.pathsep + path, dict(docker='podman', podman=podman, shim=str(shim))
 
 
-def uv_project(spec):
+def uv_project(spec, venv='{scratch}/venv'):
     """Install dependencies from this project's reviewed manifest and lockfile."""
     options = spec['uv_sync']
     groups = options.get('groups', [])
@@ -155,17 +157,23 @@ def uv_project(spec):
     for extra in options.get('extras', []):
         command.extend(['--extra', extra])
     return dict(spec, setup=[command], prefix=['uv', 'run', '--no-sync'],
-                environment={'UV_PROJECT_ENVIRONMENT': '{scratch}/venv',
+                environment={'UV_PROJECT_ENVIRONMENT': venv,
                              'UV_CACHE_DIR': '{cache}', 'UV_LINK_MODE': 'copy'})
 
 
-def prepare(profile, project, checkout, private, logs, stage_env, *, remaining=None, test_overrides=None, selected_projects=None):
+def prepare(profile, project, checkout, private, logs, stage_env, *, remaining=None, test_overrides=None, selected_projects=None,
+            checkout_uv_project=None):
     """Prepare projects in declaration-independent order. Keep partial successes usable."""
     from .isolation import _safe_path
     checkout = Path(checkout).resolve()
     logs.mkdir(parents=True, exist_ok=True)
     report = {'profile': identity(profile), 'projects': {}, 'logs': str(logs)}
     ready = {}
+    # On a disposable controller checkout, a relative name lets nested uv runs
+    # resolve each independent project's environment from its own project root.
+    if checkout_uv_project is not None:
+        checkout_venv = '.pr-review-venv-' + uuid.uuid4().hex
+        uv_dirs = Counter(Path(spec['directory']) for spec in profile['projects'].values() if 'uv_sync' in spec)
     home = private / 'home'
     home.mkdir()
     path, containers = container_cli(_safe_path(stage_env['PATH']), stage_env, private / 'container-bin')
@@ -193,7 +201,13 @@ def prepare(profile, project, checkout, private, logs, stage_env, *, remaining=N
             if not all((cwd / file).is_file() for file in ('uv.lock', 'pyproject.toml')):
                 record.update(status='failed', reason='Locked uv project requires pyproject.toml and uv.lock in its directory.')
                 continue
-            spec = uv_project(spec)
+            # Profiles may define alternative recipes for one directory. Only
+            # the explicitly selected one can own that directory's shared name.
+            if checkout_uv_project is not None and (name == checkout_uv_project or uv_dirs[Path(spec['directory'])] == 1):
+                require(not os.path.lexists(cwd / checkout_venv), 'Verification environment path already exists.')
+                spec = uv_project(spec, checkout_venv)
+            else:
+                spec = uv_project(spec)
         scratch = private / ('project-' + name)
         scratch.mkdir()
         cache = location(project).parent / 'cache' / report['profile'] / name
