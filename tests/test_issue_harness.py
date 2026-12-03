@@ -363,6 +363,36 @@ class TransportTest(unittest.TestCase):
     def invoke(self):
         return REAL_INVOKE(self.session, self.state, self.batch, self.spec, [])
 
+    def exercise_repair_check(self, provider):
+        self.batch['settings']['fix']['provider'] = provider
+        self.batch['review_history']['cycles'].append({'id': 1})
+        def fix(argv, **kwargs):
+            if provider == 'claude':
+                self.identity = argv[argv.index('--session-id') + 1]
+            root = Path(kwargs['cwd'])
+            (root / 'Makefile').write_text('check:\n\t@test -f corrected\n')
+            service = Path(kwargs['env']['TMPDIR']) / 'candidate-check'
+            self.assertIn(str(service / 'check.py'), kwargs['input_bytes'].decode())
+            for index, expected in enumerate(('fail', 'pass')):
+                if index:
+                    (root / 'corrected').touch()
+                token = f'{index:032x}'
+                (service / 'request').write_text(token)
+                kwargs['on_poll'](120)
+                self.assertEqual(expected, json.loads((service / f'result-{token}.json').read_text())['status'])
+            return self.transport(argv, **kwargs)
+        with patch('pr_review.issue_verification.approved_commands', return_value={'make check'}), \
+                patch('pr_review.issue_harness.run', side_effect=fix) as launch:
+            self.assertEqual('ready', self.invoke()['status'])
+        self.assertEqual(1, launch.call_count)
+        self.assertEqual(['failed', 'completed'], [r['status'] for r in self.batch['candidate_checks']])
+
+    def test_claude_corrects_verified_candidate_in_turn(self):
+        self.exercise_repair_check('claude')
+
+    def test_codex_corrects_verified_candidate_in_turn(self):
+        self.exercise_repair_check('codex')
+
     def test_exact_codex_session_is_saved_and_reused(self):
         self.batch['settings']['fix']['provider'] = 'codex'
         with patch('pr_review.issue_harness.run', side_effect=self.transport) as run:

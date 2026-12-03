@@ -23,6 +23,8 @@ def category(role):
         return 'Suggestions'
     if role == 'task-check':
         return 'Task checks'
+    if role == 'candidate_check':
+        return 'Candidate checks'
     if role == 'verification':
         return 'Verification'
     if role in ('implementation', 'fix', 'fix/report-correction'):

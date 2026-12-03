@@ -5,6 +5,7 @@ module owns source identity, session attribution and handoff to the existing
 verified commit/publication transaction. Acceptance review of a completed local
 candidate belongs to the shared review engine (see ``acceptance``).
 """
+from contextlib import nullcontext
 import copy
 import json
 import uuid
@@ -12,6 +13,7 @@ from pathlib import Path
 
 from .forge_context import owner_change
 
+from . import issue_candidate, issue_supervision
 from . import fixer_sessions, issue_report, usage
 from .common import ApiError, digest, now
 from .events import emit
@@ -198,6 +200,10 @@ def _invoke(session, state, batch, specification, feedback):
         continuation_report[field] = [v[:2000] for v in previous.get(field, [])[:10]]
     continuation_report['truncated'] = any(continuation_report[k] != previous.get(k, [] if k != 'summary' else '')
                                            for k in ('summary', 'checks', 'findings', 'questions'))
+    commands = issue_candidate.selection(session, state, batch)
+    service = issue_candidate.IssueCheck(session, state, batch, directory / 'scratch', commands) if commands else None
+    if service:
+        prompt += '\n' + service.instruction
     prompt, _ = owner_providers.context_prompt(prompt + '\n', {
         'approved_specification': {'format': 'markdown', 'file': document['path'], 'revision': document['plan']['revision'],
                                    'sha256': document['locator']['sha256'], 'bytes': document['locator']['bytes']},
@@ -212,6 +218,8 @@ def _invoke(session, state, batch, specification, feedback):
         'previous_attempts': [a['path'] for a in batch.get('attempts', [])[-4:]]}, directory)
     atomic_bytes(directory / 'prompt.txt', prompt.encode())
     args = arguments(choice, directory, schema, conversation)
+    if service and choice['provider'] == 'claude':
+        args += ['--add-dir', str(service.directory)]
     record = {'role': 'fix', 'kind': 'issue_harness', 'choice': copy.deepcopy(choice),
               'conversation': key, 'session_resumed': bool(conversation.get('started')),
               'path': str(directory), 'argv': args, 'before': before, 'git_admin_before': admin,
@@ -243,11 +251,12 @@ def _invoke(session, state, batch, specification, feedback):
                              if continuation else 'Continuing the saved provider session.'
                              if conversation.get('started') else 'Starting the implementation session.'))
     try:
-        result = run(args, cwd=state['worktree'], env=env, input_bytes=prompt.encode(),
-                     timeout=Runtime.environment().model_timeout, stdout_path=directory / 'events.jsonl',
-                     stderr_path=directory / 'stderr.log', model_events=True, on_line=event_line,
-                     stage='issue-implementation', usage_call={**usage.choice('fix', choice), 'persistent_fixer': True,
-                                                               'resumed': record['session_resumed']})
+        with service.serve() if service else nullcontext() as poll:
+            result = run(args, cwd=state['worktree'], env=env, input_bytes=prompt.encode(),
+                         timeout=Runtime.environment().model_timeout, stdout_path=directory / 'events.jsonl',
+                         stderr_path=directory / 'stderr.log', model_events=True, on_line=event_line, on_poll=poll,
+                         stage='issue-implementation', usage_call={**usage.choice('fix', choice), 'persistent_fixer': True,
+                                                                   'resumed': record['session_resumed']})
         after = owner_git.checkpoint(session, state, 'harness after')
         record['after'] = after
         batch['checkpoint'] = after
@@ -324,6 +333,8 @@ def report(session, state, batch, specification, feedback):
 
 
 def require_supported(batch):
+    if batch.get('issue_recovery_version') not in (None, 1):
+        raise ApiError('unsupported_session', 'Unsupported issue recovery version.')
     if (batch.get('execution_kind') != 'issue_harness'
             or any(t.get('status') != 'complete' for t in batch.get('tasks', []))):
         raise ApiError('unsupported_session',
@@ -427,7 +438,8 @@ def execute(session, state, batch, remote):
         session.save(state)
         if batch.get('harness_phase') not in ('review', 'adjudication', 'review_decision'):
             before = batch['checkpoint']['tree']
-            candidate = batch.pop('harness_recovered_result', None) or report(session, state, batch, approved, implementation_feedback)
+            guidance = issue_supervision.guidance(session, state, batch, approved)
+            candidate = batch.pop('harness_recovered_result', None) or report(session, state, batch, approved, implementation_feedback + guidance)
             batch['harness_candidate'] = candidate
             batch['harness_candidate_tree'] = batch['checkpoint']['tree']
             if candidate['status'] == 'needs_input':
@@ -451,6 +463,18 @@ def execute(session, state, batch, remote):
                 batch['trace_next'] = session_trace.decision('continue_implementation', sources=[batch.get('trace_candidate')], summary=candidate['summary'])
                 implementation_feedback = feedback + ['Continue the approved implementation to a complete candidate; own testing and debugging.']
                 continue
+            commands = issue_candidate.selection(session, state, batch)
+            if commands:
+                cycle = batch['review_history']['cycles'][-1]['id']
+                reply = issue_candidate.check(session, state, batch, commands, batch['checkpoint']['tree'])
+                if reply['failed'] and batch.get('check_return_cycle') != cycle:
+                    batch['check_return_cycle'] = cycle
+                    implementation_feedback = feedback + ['Correct the verified failure: ' + json.dumps(reply)]
+                    batch['harness_feedback'] = implementation_feedback
+                    consume_result(batch, candidate)
+                    session.save(state)
+                    continue
+                issue_candidate.promote(batch, reply)
             batch['harness_unchanged'] = 0
             batch['harness_phase'] = 'review'
             consume_result(batch, candidate)
@@ -552,7 +576,8 @@ def execute(session, state, batch, remote):
             if review_history.enabled(batch):
                 record = next(r for r in review_history.ledger(batch)['rounds'] if r['id'] == batch['review_round'])
                 try:
-                    review_history.allocate(batch, record, feedback)
+                    cycle = review_history.allocate(batch, record, feedback)
+                    issue_supervision.schedule(batch, cycle, record)
                     batch['trace_next'] = session_trace.decision('repair_allocated', sources=[acceptance_trace], summary=review['summary'], key=record['id'])
                 except ApiError:
                     batch['review_stop']['context'] = review_history.context_identity(session, state, batch)

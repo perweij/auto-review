@@ -168,6 +168,17 @@ Saved and frozen choices govern the summary; rejected changes never appear as
 effective settings. Successful JSON modes keep one machine-readable result on
 stdout. See the [cookbook](cookbook.md) for complete files and shared-role examples.
 
+During a repair, new issue batches let the implementer run up to three checks
+from the approved specification against its working tree. A verified failure can
+return the candidate to the same conversation once per allocated repair. The
+controller gives independent acceptance review the checks for the returned tree.
+
+When adjudication upholds a recurring blocker, the next allocated repair can
+start with a technical investigation. The supervisor uses the saved recovery
+model when explicitly configured, otherwise the issue fix model. Its experiments
+run in disposable checkouts. The execution report shows their outcomes and time.
+The ordinary issue-discussion path handles product decisions.
+
 ## Automatic reviews
 
 ```sh

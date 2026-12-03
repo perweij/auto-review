@@ -107,6 +107,9 @@ def providers(state):
     implementation = owner.get('fix', configuration.get('fix', {}))
     if implementation.get('provider'):
         found.add(implementation['provider'])
+    recovery = owner.get('recovery', {})
+    if recovery.get('provider') and not recovery.get('inherited'):
+        found.add(recovery['provider'])
     final = owner.get('final_review')
     if final:
         found.update(s['provider'] for s in final['reviewer_slots'])

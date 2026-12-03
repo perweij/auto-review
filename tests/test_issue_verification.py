@@ -142,6 +142,64 @@ class VerificationRecoveryTest(ScriptedProviders, unittest.TestCase):
         self.assertEqual(['run', '--no-sync', '--no-python-downloads', 'ty', 'check'], argv)
         self.assertEqual(('failed', 17), (receipt['status'], receipt['exit_code']))
 
+    def test_repair_snapshot_reuses_exact_result_and_preserves_make_exit_two(self):
+        from pr_review import issue_candidate
+        state, batch = self.pending()
+        root = Path(state['worktree'])
+        makefile = root / 'Makefile'
+        makefile.write_text('check:\n\t@test -f marker.txt\n')
+        with patch.object(issue_verification, 'approved_commands', return_value={'make check'}):
+            tree = owner_git.checkpoint(self.session, state, 'unreturned candidate')['tree']
+            reply = issue_candidate.check(self.session, state, batch, ['make check'], tree, mutable=True)
+            self.assertEqual(['make check'], reply['failed'])
+            self.assertEqual([], issue_verification.references(batch))
+            (root / 'marker.txt').touch()
+            batch['checkpoint'] = owner_git.checkpoint(self.session, state, 'returned candidate')
+            for _ in range(2):
+                reply = issue_candidate.check(self.session, state, batch, ['make check'], batch['checkpoint']['tree'])
+                self.assertEqual('pass', reply['status'])
+                issue_candidate.promote(batch, reply)
+        self.assertEqual(2, len(batch['candidate_checks']))
+        self.assertEqual(1, len(issue_verification.references(batch)))
+
+    def test_saved_supervisor_proposal_replays_and_resumes_without_another_model_call(self):
+        from pr_review import issue_supervision
+        state, batch = self.pending()
+        tree = batch['checkpoint']['tree']
+        spec = {'body': 'The marker file must exist.'}
+        probe = dict(name='marker', covers=['R1'], reference='plan', quote=spec['body'],
+                     argv=['test', '-f', 'marker'], stdin='', predicts_pass=True)
+        proposal = dict(action='experiment', hypothesis='Missing marker', focus='Add marker',
+                        comparisons=[], probes=[probe], patch='diff --git a/marker b/marker\nnew file mode 100644\n'
+                        '--- /dev/null\n+++ b/marker\n@@ -0,0 +1 @@\n+done\n')
+        batch.update(issue_supervision={'1': dict(tree=tree, blockers=['R1'], status='pending',
+                     turns=[dict(dispatched=True, proposal=proposal)])}, supervisor_choice=batch['settings']['fix'])
+        batch['review_history'].update(cycles=[{'id': 1}], findings={
+            'R1': {'observations': [{'finding': {'evidence': 'Missing marker'}}]}})
+        with patch('pr_review.owner_experiments.investigate', side_effect=AssertionError('duplicate investigation')):
+            first = issue_supervision.guidance(self.session, state, batch, spec)
+            self.assertIn('Controller replay improved', first[0])
+            self.assertEqual(first, issue_supervision.guidance(self.session, state, batch, spec))
+        self.assertEqual(['fail', 'pass'], [r['status'] for r in batch['issue_supervision']['1']['turns'][0]['receipts']])
+        self.assertFalse((Path(state['worktree']) / 'marker').exists())
+        self.assertFalse(batch.get('verification_runs'))
+
+    def test_concurrent_source_edit_during_preview_discards_result_without_adoption(self):
+        from pr_review import issue_candidate
+        state, batch = self.pending()
+        tree = batch['checkpoint']['tree']
+        verify = issue_verification.verify_live
+        def edit_before_validation(run, when, **kwargs):
+            if when == 'after':
+                (Path(state['worktree']) / 'new.py').write_text('value = 1\n')
+            return verify(run, when, **kwargs)
+        with patch.object(issue_verification, 'verify_live', side_effect=edit_before_validation), \
+                patch.object(issue_verification, 'approved_commands', return_value={self.command_text}):
+            reply = issue_candidate.check(self.session, state, batch, [self.command_text], tree, mutable=True)
+        self.assertEqual('inconclusive', reply['status'])
+        self.assertNotIn('integrity_failure', batch)
+        self.assertFalse(issue_verification.references(batch))
+
     def test_real_approved_paragraph_collects_without_a_selection_mock(self):
         from pr_review import owner_import
         owner_import.from_issue(self.session,

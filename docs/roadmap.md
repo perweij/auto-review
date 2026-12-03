@@ -19,12 +19,6 @@ execution is the next forge increment.
 | 4 | Proactive repository reviews | See the detailed specification below. No matching open issue; improvement proposals remain a later extension. |
 | 5 | Interactive Owner fixes | Requires the live terminal experiment below before implementation. No matching open issue. |
 
-**Future fix-issue work.** Extend Owner's evidence-led recovery to stalled
-`fix-issue` implementation and acceptance. Bind experiments to the approved
-issue plan and candidate, preserve independent acceptance, and include recovery
-decisions and costs in the generated issue execution diagram. Evaluate on saved
-issue runs before enabling it in the issue harness. See the [Owner recovery replay](evaluations/owner-recovery.md).
-
 The GitLab items are follow-ups beyond the completed #19–#25 forge series.
 Current GitLab support covers MR review, COMMENT findings, Owner conversations,
 same-project fixing and execution-report notes; see [capabilities and native validation evidence](gitlab-pilot.md).
@@ -37,6 +31,12 @@ support; expandable report sections provide the detail today.
 
 The following implementations are present in the working tree. This records
 completed work without assuming that every local change has been committed or pushed.
+
+New `fix-issue` batches give the implementer access to approved candidate
+checks during repairs. An adjudicated blocker that persists into an allocated
+repair can trigger a bounded technical investigation. The independent acceptance
+review still decides readiness. The execution journal records the checks and
+recovery decisions.
 
 - GitLab Owner across CLI, API and Emacs: isolated permission reads, stable
   comment-to-thread identity, native replies and resolve/reopen, conservative

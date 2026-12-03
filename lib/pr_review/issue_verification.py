@@ -195,10 +195,10 @@ def _finish(session, state, record, value):
     session.save(state)
 
 
-def recover(session, state, batch):
+def recover(session, state, batch, store="verification_runs"):
     """Publish interrupted intents before synthesis can consider acceptance."""
     changed = False
-    for record in batch.get('verification_runs', []):
+    for record in batch.get(store, []):
         if record['status'] == 'running':
             _finish(session, state, record, {**record['input'], 'status': 'interrupted',
                 'exit_code': None, 'source_check': 'unknown', 'elapsed_seconds': record['timeout'],
@@ -207,15 +207,16 @@ def recover(session, state, batch):
     return changed
 
 
-def collect(session, state, batch, blockers):
+def collect(session, state, batch, blockers, *, snapshot=None, allowance=MAX_SECONDS, identity=None, mutable=False):
     """Collect new eligible evidence once, returning whether synthesis should rerun."""
     eligible = approved_commands(session, state)
-    tree = batch['checkpoint']['tree']
-    records = batch.setdefault('verification_runs', [])
-    changed = recover(session, state, batch)
+    tree = snapshot or batch['checkpoint']['tree']
+    store = 'candidate_checks' if snapshot else 'verification_runs'
+    records = batch.setdefault(store, [])
+    changed = recover(session, state, batch, store)
     index(batch)
     epoch = batch.get('review_reruns', {}).get('synthesis')
-    current = [r for r in records if r['tree'] == tree and r.get('epoch') == epoch]
+    current = [r for r in records if r['tree'] == tree and r.get('epoch') == epoch and (not snapshot or r.get('identity') == identity and not r.get('snapshot_changed'))]
     if any(r['status'] != 'completed' for r in current):
         return changed  # Assess the known failure before launching more suites.
     commands = list(dict.fromkeys(b['command'] for b in blockers
@@ -223,7 +224,7 @@ def collect(session, state, batch, blockers):
     for command in commands:
         if any(r['command'] == command for r in current) or len(current) >= MAX_COMMANDS:
             continue
-        remaining = MAX_SECONDS - sum(r.get('elapsed_seconds', r.get('timeout', 0)) for r in current)
+        remaining = min(allowance, MAX_SECONDS) - sum(r.get('elapsed_seconds', r.get('timeout', 0)) for r in current)
         if remaining <= 0:
             break
         check = parse_command(command)
@@ -244,17 +245,19 @@ def collect(session, state, batch, blockers):
                                 'Tests run on the host, not in a security sandbox; transient self-modification is not attested.'}
         record = {'tree': tree, 'epoch': epoch, 'command': command, 'path': str(directory), 'input': value,
                   'status': 'running', 'timeout': remaining}
+        if snapshot:
+            record['identity'] = identity
         records.append(record)
         current.append(record)
         session.save(state)  # Durable intent precedes any test process.
         from . import session_trace
-        trace_handle = session_trace.start('verification', inputs=[batch.get('trace_acceptance')], artifact=directory / 'result.json',
+        trace_handle = session_trace.start('candidate_check' if snapshot else 'verification', inputs=[batch.get('trace_acceptance')], artifact=directory / 'result.json',
             context={'batch': batch['id'], 'candidate': tree, 'command': command})
         started = time.monotonic()
         private = None
         raised = None
         try:
-            verify_live(run, 'before')
+            verify_live(run, 'before', **({'mutable_snapshot': True} if mutable else {}))
             run.create_checkout(stage)
             run.verify_checkout(stage, 'before')
             env = {k: v for k, v in os.environ.items() if not k.upper().startswith('GIT_')
@@ -319,8 +322,10 @@ def collect(session, state, batch, blockers):
             if private:
                 private.cleanup()
             try:
-                verify_live(run, 'after')
+                verify_live(run, 'after', **({'mutable_snapshot': True} if mutable else {}))
             except ApiError as exc:
+                if mutable and exc.code == 'snapshot_changed':
+                    record['snapshot_changed'] = True
                 if exc.code in ('cancelled', 'resource_limit'):
                     value.update(status='interrupted', source_check='unknown', error=str(exc))
                 else:
@@ -330,7 +335,7 @@ def collect(session, state, batch, blockers):
             try:
                 _finish(session, state, record, value)
                 trace_id = session_trace.complete(trace_handle, {**value, 'summary': command}, directory / 'result.json')
-                if trace_id:
+                if trace_id and not snapshot:
                     batch.setdefault('trace_verification', []).append(trace_id)
                     session.save(state)
             finally:

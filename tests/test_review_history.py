@@ -118,7 +118,14 @@ class LedgerTest(unittest.TestCase):
 
 class ContinuityEngineTest(ScriptedProviders, unittest.TestCase):
     workspace_name = test_issue_engine.IssueEngineTest.workspace_name
-    setUp = test_issue_engine.IssueEngineTest.setUp
+    def setUp(self):
+        test_issue_engine.IssueEngineTest.setUp(self)
+        patcher = patch('pr_review.owner_experiments.investigate',
+            return_value=dict(action='stop', hypothesis='No new measurement', focus='Inspect the cited source.',
+                              patch='', probes=[], comparisons=[]))
+        self.supervisor = patcher.start()
+        self.addCleanup(patcher.stop)
+
     fix = test_issue_engine.IssueEngineTest.fix
     start = test_issue_engine.IssueEngineTest.start
     last = test_issue_engine.IssueEngineTest.last
@@ -167,6 +174,8 @@ class ContinuityEngineTest(ScriptedProviders, unittest.TestCase):
         batch = self.last()
         self.assertEqual(3, len(history.ledger(batch)['cycles']))
         self.assertEqual(4, len(self.turns))
+        self.assertEqual(1, self.supervisor.call_count)
+        self.assertEqual('complete', batch['issue_supervision']['3']['status'])
         self.assertEqual(1, self.adjudication_count())
         self.assertEqual(4, self.counts()['synthesis'])
         self.verdict('passed')

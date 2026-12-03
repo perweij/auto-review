@@ -55,11 +55,9 @@ def selection(ep):
     return list(dict.fromkeys([primary, *passing[:1], *failed[1:], *passing[1:], *required]))[:3]
 
 
-class CandidateCheck:
-    def __init__(self, session, state, batch, target, scratch):
-        self.session, self.state, self.batch, self.target = session, state, batch, target
-        self.ep = target['supervision']
-        self.keys = selection(self.ep)
+class CheckService:
+    def __init__(self, session, state, batch, scratch):
+        self.session, self.state, self.batch = session, state, batch
         self.directory = scratch / 'candidate-check'
         self.directory.mkdir(mode=0o700)
         helper = self.directory / 'check.py'
@@ -96,8 +94,16 @@ class CandidateCheck:
             if (self.previous and reply['status'] == self.previous['status'] == 'fail'
                     and reply['failed'] == self.previous['failed']):
                 reply['guidance'] = 'The same behaviors still fail after editing. Revisit their common cause before another edit.'
-            self.previous = reply
+            self.previous = None if reply.get('retry') else reply
         write_json(self.directory / ('result-' + token + '.json'), reply)
+
+
+class CandidateCheck(CheckService):
+    def __init__(self, session, state, batch, target, scratch):
+        super().__init__(session, state, batch, scratch)
+        self.target = target
+        self.ep = target['supervision']
+        self.keys = selection(self.ep)
 
     def check(self, tree, seconds_left):
         batch, ep = self.batch, self.ep

@@ -69,6 +69,9 @@ class IssueProviderScopeTest(unittest.TestCase):
         state = {'configuration': {'reviewers': ['claude', 'codex'], 'processing_provider': 'codex'},
                  'owner_settings': {'fix': {'provider': 'codex'}, 'review': {'provider': 'codex'}}}
         self.assertEqual(['codex'], providers(state))
+        state['owner_settings']['recovery'] = {'provider': 'claude'}
+        self.assertEqual(['claude', 'codex'], providers(state))
+        del state['owner_settings']['recovery']
         state['owner_settings']['review']['provider'] = 'claude'
         self.assertEqual(['claude', 'codex'], providers(state))
 

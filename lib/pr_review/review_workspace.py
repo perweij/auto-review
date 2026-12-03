@@ -255,7 +255,7 @@ def record_integrity(session, state, batch, path, message):
     session.save(state)
 
 
-def verify_live(run, when, location=None, *, fixer_snapshot=False):
+def verify_live(run, when, location=None, *, fixer_snapshot=False, mutable_snapshot=False):
     """Confirm the live Owner worktree and Git state still equal the reviewed candidate.
 
     The checks are the existing ones: ``owner_git.validate``, a new
@@ -287,12 +287,14 @@ def verify_live(run, when, location=None, *, fixer_snapshot=False):
     current = owner_git.checkpoint(session, state, f'review {when}')
     # During a fixer-requested check the checkpoint still belongs to the previous
     # completed step. Both ends of the check must match the captured working tree.
-    if current['tree'] != tree or (not fixer_snapshot and current['tree'] != batch['checkpoint']['tree']):
-        violation('The owner worktree no longer matches the reviewed candidate; inspect and adopt it before continuing.'
-                  if when != 'after' else 'The review changed the live owner worktree; inspect the retained changes.',
-                  code='worktree_changed')
     identity = owner_git.admin(session, state, batch.get("git_admin"))
     if batch.get('git_admin', identity) != identity:
         violation('Protected Git state changed during review; inspect and explicitly adopt before continuing.')
+    if current['tree'] != tree or (not (fixer_snapshot or mutable_snapshot) and current['tree'] != batch['checkpoint']['tree']):
+        if mutable_snapshot:
+            raise ApiError('snapshot_changed', 'Candidate changed during check; request a fresh check.')
+        violation('The owner worktree no longer matches the reviewed candidate; inspect and adopt it before continuing.'
+                  if when != 'after' else 'The review changed the live owner worktree; inspect the retained changes.',
+                  code='worktree_changed')
     if when == 'before':
         owner_git.trust(session, state, tree)

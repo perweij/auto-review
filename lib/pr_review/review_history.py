@@ -162,6 +162,11 @@ def ingest(batch, value, frozen, candidate, artifact, input_key):
               'cycle': cycle_id, 'completed': complete, 'lineage': links,
               'dispositions': copy.deepcopy(value['previous_dispositions']), 'disputes': sorted(set(disputed)),
               'raw': copy.deepcopy(value)}
+    if batch.get('issue_recovery_version'):
+        closed = {key for key, decision in decisions.items() if decision['status'] in ('resolved', 'rejected')}
+        # Adjudication can reset survived_cycles. Freeze the trigger before it runs.
+        record['supervisor_candidates'] = sorted(key for key in disputed
+            if len(history['findings'][key]['survived_cycles']) >= 2 or closed - {key})
     history['rounds'].append(record)
     history['revision'] += 1
     if cycle and complete:

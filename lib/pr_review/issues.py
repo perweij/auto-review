@@ -480,7 +480,12 @@ class Workflow:
                 data = owner.load()
         else:
             data = {'settings': owner_state.default_settings({'defaults': self.state['configuration']})}
-        return issue_resources.providers({**self.state, 'owner_settings': self.desired_owner_settings(data)})
+        settings = self.desired_owner_settings(data)
+        current = next((b for b in reversed(data.get('batches', [])) if b.get('execution_kind') == 'issue_harness'
+                        and not execution_complete(b, current_discussion=False)), None)
+        if current:
+            settings = {**settings, 'recovery': current.get('supervisor_choice', {})}
+        return issue_resources.providers({**self.state, 'owner_settings': settings})
 
     def bootstrap(self):
         state = self.state
@@ -605,6 +610,13 @@ class Workflow:
                         'repair_cycles_used': len(review_history.ledger(current)['cycles']),
                         'max_repair_cycles': current['max_repair_cycles'],
                         'stop_reason': current.get('review_stop', {}).get('code')}
+                    if current.get('issue_recovery_version'):
+                        state['review_progress'].update(supervisor=current['supervisor_choice'],
+                            candidate_checks=[{k: r.get(k) for k in ('command', 'tree', 'status', 'elapsed_seconds')}
+                                              for r in current.get('candidate_checks', [])],
+                            investigations=[dict(cycle=k, status=e['status'], blockers=e['blockers'],
+                                seconds=sum(t.get('seconds', 0) for t in e['turns']), outcome=e.get('guidance'))
+                                for k, e in current.get('issue_supervision', {}).items()])
                 if rerun and rerun['id'] in (current or {}).get('review_reruns_applied', []):
                     rerun['status'] = 'complete'
                 self.save()

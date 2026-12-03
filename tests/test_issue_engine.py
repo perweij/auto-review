@@ -96,6 +96,27 @@ class IssueEngineTest(ScriptedProviders, unittest.TestCase):
         self.assertNotIn('Finding F2', feedback[0])
         self.assertTrue(owner_contracts.current(self.last()))
 
+    def test_failed_candidate_check_returns_once_then_goes_to_independent_review(self):
+        from pr_review import issue_candidate
+        self.verdict('changes_requested', findings=[finding('F1', blocking=True, source='new')])
+        def implement(session, state, batch, specification, feedback):
+            report = self.fix(session, state, batch, specification, feedback)
+            if len(self.turns) == 3:
+                self.assertEqual(1, batch['check_return_cycle'])
+                self.assertIn('verified failure', feedback[-1])
+                self.verdict('needs_input', questions=['What behavior should the check require?'])
+            return report
+        with patch('pr_review.issue_harness.invoke', side_effect=implement), \
+                patch.object(issue_candidate.verification, 'approved_commands', return_value={'make check'}):
+            view = self.f.start(issue_harness=True)
+        batch = view['batches'][-1]
+        self.assertEqual('paused', batch['status'])
+        self.assertEqual(1, len(batch['review_history']['cycles']))
+        self.assertEqual(3, len(self.turns))
+        self.assertEqual(2, len(batch['candidate_checks']))
+        receipt, = batch['verification_runs']
+        self.assertEqual(('failed', batch['checkpoint']['tree']), (receipt['status'], receipt['tree']))
+
     def test_incomplete_review_stops_and_resume_reruns_only_the_stage_without_evidence(self):
         self.verdict('incomplete', summary='The environment could not run the acceptance tests')
         with self.assertRaises(ApiError) as caught:
