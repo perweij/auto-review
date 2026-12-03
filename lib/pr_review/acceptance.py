@@ -772,10 +772,12 @@ def review_owner(session, state, batch, keys, data):
     record_final_round(batch, result.value, adapter.generation)
     session.save(state)
     projected = project_owner(result.value, list(keys))
+    blockers = {f['id']: owner_recovery.blocker_id(finding_text(f)) for f in blocking_findings(result.value)}
+    if any(row['kind'] == 'regression' for row in result.value['repair_basis']):
+        projected['finding_coverage'] = blockers
     if 'requirements' in result.value:
         entries = owner_convergence.history(batch['final_review_rounds'])
         projected['requirement_history'] = entries
-        blockers = {f['id']: owner_recovery.blocker_id(finding_text(f)) for f in blocking_findings(result.value)}
         if redirect := owner_convergence.strategy(entries, batch['final_review_rounds'][-1]['requirements'], blockers):
             projected['strategy_change'] = redirect
     projected['repair_basis'] = result.value['repair_basis']

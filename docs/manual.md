@@ -587,9 +587,16 @@ The supervisor works in a disposable checkout of the current candidate. When ind
 tasks have advanced the tree, it can compare the held task's earlier checkout and
 propose a repair against the tree containing the completed work. It cites the requirement, predicts
 a check's result and can submit its patch and probes as soon as they are ready.
+For regressions against established behavior, Owner supplies the comparison revision and
+the exact wording the independent review authorized for each blocker. Other probes cite
+the selected feedback, PR description or approved plan.
 An early submission ends the model call. The controller validates and saves the
 proposal, then runs each check on the saved candidate and again with the proposed
-patch using the batch's verification profile. A repair must improve a failing check and preserve earlier passing
+patch using the batch's verification profile. If validation fails, the supervisor receives
+the diagnostic and any available early submission for correction. Two invalid proposals
+for the same investigation pause recovery before replay. An ordinary resume can reopen an
+older session whose controller lacked support for regression citations.
+A repair must improve a failing check and preserve earlier passing
 controls. Before a handoff, the passing probes must cover every reported blocker
 and every failed or unavailable retained case. A failed or inconclusive exploratory
 check stays in the investigation history. Once passing checks cover the requirements,

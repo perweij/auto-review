@@ -46,7 +46,7 @@ class SupervisionTest(unittest.TestCase):
         self.supervisors = []
         self.review_trees = []
 
-    def drive(self, *, combined=False, answer=proposal, implement=True, blockers=None, batch_id=None):
+    def drive(self, *, combined=False, answer=proposal, implement=True, blockers=None, batch_id=None, regression=False):
         def model(session, state, batch, role, data):
             if role == 'supervisor':
                 self.supervisors.append(data)
@@ -63,6 +63,9 @@ class SupervisionTest(unittest.TestCase):
                                   repair_basis=[dict(kind='feedback', blocker=b, reference='thread:T1',
                                                      source='Please fix this', scenario='Read output', impact='Wrong value',
                                                      reproducer='Check selected output') for b in blockers or ['Wrong output']])
+                    if regression:
+                        for row in result['repair_basis']:
+                            row.update(kind='regression', reference=batch['baseline'], source='The existing reader returns the value.')
             return result
         with patch('pr_review.owner_providers.invoke', side_effect=model):
             view = self.f.request('owner-fix', batch=batch_id) if batch_id else self.f.fix(auto_commit=True)
@@ -654,7 +657,53 @@ Path(%r).touch()
         ep = batch['tasks'][0]['supervision']
         self.assertEqual('paused', batch['status'])
         self.assertIn('original citation', ep['last_observation'])
+        self.assertIn('Probe 1 (selected output)', ep['last_observation'])
+        self.assertEqual('invalid_proposal', ep['paused_for'])
+        self.assertEqual((0, ['invalid_proposal'] * 2), (ep['inconclusive'], [t['status'] for t in ep['turns']]))
         self.assertFalse(ep['receipts'])
+
+    def test_resume_rejected_legacy_regression_proposals_and_recheck_fix(self):
+        wrong = proposal()
+        wrong['probes'][0]['quote'] = 'Unrelated.'
+        batch = self.drive(answer=lambda: wrong, regression=True)
+        session = OwnerSession({'session': self.f.path})
+        state = session.load()
+        batch = state['batches'][-1]
+        task = batch['tasks'][0]
+        ep = task['supervision']
+        ep.pop('invalid_proposal_intent')
+        ep.update(paused_for='no_progress', inconclusive=2, last_observation=owner_recovery.LEGACY_PROBE_ERROR)
+        for turn in ep['turns']:
+            turn.update(status='inconclusive', outcome=ep['last_observation'])
+        last = ep['turns'][-1]
+        args = (batch, task, state['settings'])
+        last['proposal_hash'] = 'already measured or sealed'
+        self.assertFalse(owner_recovery.resumable(*args))
+        del last['proposal_hash']
+        last['intent'] = 'different evidence'
+        self.assertFalse(owner_recovery.resumable(*args))
+        last['intent'] = owner_recovery.investigation_intent(ep, batch['checkpoint']['tree'])
+        draft = proposal()
+        folder = owner_recovery.directory(session, batch, task) / last['id'] / 'scratch'
+        folder.mkdir(exist_ok=True)
+        write_json(folder / 'submitted-proposal.json', draft)
+        session.save(state)
+        self.assertTrue(self.f.request('owner-read')['batches'][-1]['can_investigate_recovery'])
+        def confirm():
+            inputs = self.supervisors[-1]['input']
+            value = inputs['unverified_previous_submission']
+            self.assertEqual(draft, value)
+            probe, = value['probes']
+            basis = inputs['regression_citations'][probe['covers'][0]]
+            probe.update(reference=basis['reference'], quote=basis['quotes'][0])
+            return value
+        resumed = self.drive(batch_id=batch['id'], regression=True, answer=confirm)
+        ep = resumed['tasks'][0]['supervision']
+        self.assertEqual(('ready', 'verified', last['id']), (resumed['status'], ep['phase'], ep['citation_retry_turn']))
+        self.assertEqual(3, len(self.supervisors))
+        self.assertEqual(['fail'], list(ep['turns'][-1]['before'].values()))
+        self.assertEqual(['pass'], list(ep['turns'][-1]['after'].values()))
+        self.assertNotIn('control_investigation_tree', ep)
 
     def test_reworded_negative_prediction_cannot_earn_unlimited_attempts(self):
         def answer():
@@ -753,3 +802,20 @@ Path(%r).touch()
         value['probes'][0]['quote'] = 'unrelated'
         with self.assertRaises(ApiError):
             owner_recovery.validate(value, {'feedback': self.f.feedback}, owner_recovery.obligations({'blocking': ['Wrong output']}))
+
+    def test_replacement_for_resolved_regression_retains_only_its_protected_citation(self):
+        value = proposal('')
+        old = dict(value['probes'][0], reference=self.f.head, quote='Established reader behavior.')
+        key = owner_recovery.controls_key(old)
+        value['probes'] = [dict(old, name='Replacement reader', argv=['true'], covers=[])]
+        value['comparisons'] = [dict(original=key, alternative='Replacement reader')]
+        data = dict(feedback=self.f.feedback, repair_scope=dict(head=self.f.head))
+        required = owner_recovery.obligations({'blocking': ['Different outstanding blocker']})
+        def validate(protected):
+            return owner_recovery.validate(value, data, required, controls={key: old}, protected=protected)
+        self.assertTrue(validate({key}))
+        with self.assertRaisesRegex(ApiError, 'original citation'):
+            validate(set())
+        value['probes'][0]['covers'] = list(required)
+        with self.assertRaisesRegex(ApiError, 'original citation'):
+            validate({key})

@@ -10,6 +10,8 @@ from .events import emit
 from .storage import hash_file, write_json
 
 TURN_SECONDS = 15 * 60
+# Older controllers used this single diagnostic for all pre-replay probe validation failures.
+LEGACY_PROBE_ERROR = 'Each probe needs an original citation, prediction, executable and arguments.'
 
 
 def eligible(batch, report, *, implementation=False):
@@ -30,7 +32,8 @@ def resumable(batch, target, settings=None):
             return remaining(settings, batch) > 0
         if ep['phase'] == 'stopped' and ep.get('paused_for') == 'no_progress':
             return (remaining(settings or {}, batch) > 0
-                    and bool(legacy_control_dispute(batch, target) or replayable_repair(batch, target)))
+                    and bool(legacy_citation_stop(batch, target) or legacy_control_dispute(batch, target)
+                             or replayable_repair(batch, target)))
         return ep['phase'] in ('investigating', 'handoff', 'gate', 'reverify')
     report = target.get('review') or target.get('implementation')
     if not target.get('recovery_stop') or not eligible(batch, report, implementation=report is target.get('implementation')):
@@ -151,7 +154,70 @@ def obligations(report):
     return required
 
 
-def validate(value, data, required, strategy=None, controls=None):
+def regression_citations(batch, target, report):
+    """Bind the independent reviewer's comparison evidence to the exact obligations it authorized."""
+    if report.get('assessment') not in ('changes_requested', 'incomplete'):
+        return {}
+    rows = [r for r in report.get('repair_basis', []) if r.get('kind') == 'regression']
+    if not rows:
+        return {}
+    blocking = report.get('blocking', [])
+    identifiers = {text: blocker_id(text) for text in blocking}
+    if target is batch and 'finding_coverage' in report:
+        identifiers = report['finding_coverage']
+    elif target is batch:
+        # Older combined reviews retained finding IDs and projected texts separately, in order.
+        rounds = batch.get('final_review_rounds', [])
+        if not rounds or rounds[-1]['tree'] != report.get('case_tree') or rounds[-1]['assessment'] != report['assessment']:
+            return {}
+        findings = [f for f in rounds[-1]['findings'] if f['blocking']]
+        texts = blocking[1:] if report['assessment'] == 'incomplete' else blocking
+        if len(findings) != len(texts):
+            return {}
+        identifiers = {f['id']: blocker_id(text) for f, text in zip(findings, texts)
+                       if text.startswith(f"[{f['severity']}] {f['title']}: ")
+                       and '\nEvidence: ' + f['evidence'] in text}
+    scope = owner_scope.contract(batch)
+    revisions = {scope.get(field) for field in ('baseline', 'head', 'base')}
+    citations = {}
+    for row in rows:
+        ref = row['reference']
+        coverage = identifiers.get(row['blocker'])
+        if not coverage or not ref or ref not in revisions:
+            continue
+        quotes = [row['source']]
+        for entry in report.get('requirement_history', {}).values():
+            if entry.get('status') != 'open' or row not in entry['sources']:
+                continue
+            # A requirement can group several findings. Its wording is a revision citation
+            # only when every contributing basis established the behavior on that revision.
+            for version in (entry, entry.get('original', {})):
+                sources = version.get('sources')
+                if sources and all(r['kind'] == 'regression' and r['reference'] == ref for r in sources):
+                    quotes.append(version['expected'])
+        citations[coverage] = dict(reference=ref, quotes=list(dict.fromkeys(quotes)))
+    return citations
+
+
+def cites_protected_comparison(probe, value, required, controls, protected):
+    """A replacement measurement can retain a protected citation after that blocker leaves review."""
+    pairs = value.get('comparisons')
+    if value['patch'] or not isinstance(pairs, list):
+        return False
+    for pair in pairs:
+        if not isinstance(pair, dict) or pair.get('alternative') != probe['name']:
+            continue
+        key = pair.get('original')
+        if not isinstance(key, str) or key not in protected:
+            continue
+        original = controls[key]
+        if (probe.get('reference') == original['reference'] and probe.get('quote') == original['quote']
+                and set(probe['covers']) == (required.keys() & original['covers'])):
+            return True
+    return False
+
+
+def validate(value, data, required, strategy=None, controls=None, *, regressions=None, protected=()):
     if not isinstance(value, dict) or value.get('action') not in ('stop', 'experiment'):
         raise ApiError('invalid_experiment', 'Choose a recovery experiment or explain the stop.')
     for field in ('focus', 'hypothesis', 'patch'):
@@ -163,18 +229,35 @@ def validate(value, data, required, strategy=None, controls=None):
     if not isinstance(probes, list) or len(probes) > 4:
         raise ApiError('invalid_experiment', 'Register at most four focused probes per investigation.')
     refs = owner_scope.sources(data)
-    for probe in probes:
-        if (not isinstance(probe, dict) or not isinstance(probe.get('reference'), str)
-                or not owner_scope.cited(probe['reference'], probe.get('quote'), refs)
-                or not isinstance(probe.get('covers'), list)
-                or not all(isinstance(k, str) and k in required for k in probe['covers'])
-                or not isinstance(probe.get('name'), str) or not probe['name'].strip()
-                or type(probe.get('predicts_pass')) is not bool
-                or not isinstance(probe.get('stdin'), str) or len(probe['stdin']) > 64000
-                or not isinstance(probe.get('argv'), list) or not 1 <= len(probe['argv']) <= 128
-                or not all(isinstance(a, str) and '\0' not in a and len(a) < 16000 for a in probe['argv'])
-                or not probe['argv'][0] or '/' in probe['argv'][0]):
-            raise ApiError('invalid_experiment', 'Each probe needs an original citation, prediction, executable and arguments.')
+    scope = data.get('repair_scope', {})
+    pinned = {scope[k] for k in ('baseline', 'head', 'base') if scope.get(k)}
+    regressions = regressions or {}
+    for index, probe in enumerate(probes, 1):
+        label = f'Probe {index}'
+        if not isinstance(probe, dict) or not isinstance(probe.get('name'), str) or not probe['name'].strip():
+            raise ApiError('invalid_experiment', f'{label} needs a name.')
+        label += f" ({probe['name'][:120]})"
+        covers = probe.get('covers')
+        if not isinstance(covers, list) or not all(isinstance(k, str) and k in required for k in covers):
+            raise ApiError('invalid_experiment', f'{label}: covers must list IDs from required_coverage.')
+        ref, quote = probe.get('reference'), probe.get('quote')
+        if not isinstance(ref, str) or not owner_scope.cited(ref, quote, refs):
+            cited = covers and all(k in regressions and ref == regressions[k]['reference']
+                                   and quote in regressions[k]['quotes'] for k in covers)
+            if not cited and not (isinstance(ref, str) and ref in pinned
+                                  and cites_protected_comparison(probe, value, required, controls, protected)):
+                raise ApiError('invalid_experiment', f'{label}: reference and quote need an original citation from '
+                               'selected feedback, pr or plan, or a listed regression citation for every covered ID.')
+        if type(probe.get('predicts_pass')) is not bool:
+            raise ApiError('invalid_experiment', f'{label}: predicts_pass must be true or false.')
+        if not isinstance(probe.get('stdin'), str) or len(probe['stdin']) > 64000:
+            raise ApiError('invalid_experiment', f'{label}: stdin must be a string of at most 64000 characters.')
+        argv = probe.get('argv')
+        if (not isinstance(argv, list) or not 1 <= len(argv) <= 128
+                or not all(isinstance(a, str) and '\0' not in a and len(a) < 16000 for a in argv)
+                or not argv[0] or '/' in argv[0]):
+            raise ApiError('invalid_experiment', f'{label}: argv needs an executable name followed by its arguments '
+                           '(1 to 128 strings, each under 16000 characters and free of NUL bytes).')
     if strategy and value['action'] == 'experiment':
         strategy_controls(value, strategy, controls or {})
     elif value.get('strategy_change'):
@@ -365,6 +448,19 @@ def investigation_intent(ep, tree):
     return digest([tree, ep.get('investigate_tree') or ep.get('held_tree') or tree, ep['contract'], ep['evidence']])
 
 
+def legacy_citation_stop(batch, target):
+    """Offer one retry when the old validator rejected both submissions before measuring anything."""
+    ep = target['supervision']
+    tree = batch['checkpoint']['tree']
+    turns = ep.get('turns', [])[-2:]
+    if (len(turns) != 2 or ep.get('citation_retry_turn') == turns[-1]['id'] or not ep.get('contract')
+            or any(t.get('status') != 'inconclusive' or t.get('outcome') != LEGACY_PROBE_ERROR
+                   or t.get('proposal_hash') or 'control_ids' in t or t.get('tree') != tree for t in turns)):
+        return False
+    intent = investigation_intent(ep, tree)
+    return all(t.get('intent') == intent for t in turns) and bool(regression_citations(batch, target, ep['evidence']))
+
+
 def replayable_repair(batch, target):
     """Find a sealed repair the older controller rejected solely on a reviewed measurement."""
     ep = target['supervision']
@@ -439,13 +535,15 @@ def investigate(session, state, batch, target, data, tree, budget):
             session.save(state)
     required = obligations(ep['evidence'])
     strategy = ep['evidence'].get('strategy_change')
+    regressions = regression_citations(batch, target, ep['evidence'])
+    protected = protected_controls(ep)
     dest = directory(session, batch, target) / turn.get('replays', turn['id'])
     seal = dest / 'proposal.json'
     budget.active_deadline -= turn.get('active_seconds', 0) - turn.get('replay_offset_seconds', 0)
     if turn.get('proposal_hash'):
         value = sealed_proposal(session, batch, target, turn)
         ep['trace'] = trace.reuse('recovery/investigation', seal, {'status': 'proposal'}, inputs=[ep.get('trace')])
-        return validate(value, data, required, strategy, ep['controls']), turn
+        return validate(value, data, required, strategy, ep['controls'], regressions=regressions, protected=protected), turn
     budget.check()
     history = [{k: t[k] for k in ('id', 'tree', 'hypothesis', 'outcome', 'before', 'after', 'measured_alternatives', 'discriminators') if k in t}
                for t in turns[:-1]]
@@ -465,9 +563,21 @@ def investigate(session, state, batch, target, data, tree, budget):
                   prior_plans=[e.get('plan', {}).get('basis', 'Direct repair') for e in previous],
                   history=history, controls=ep['controls'], results=ep.get('observations', {}), latest_observation=ep.get('last_observation'),
                   current_candidate=tree, prior_candidate=held_tree, elapsed_seconds=int(ep['elapsed']))
+    if regressions:
+        inputs['regression_citations'] = regressions
+    if data.get('approved_issue_plan') and data['approved_issue_plan'] != inputs['repair_scope'].get('plan'):
+        inputs['approved_issue_plan'] = data['approved_issue_plan']
+    if len(turns) >= 2:
+        prior = turns[-2]
+        if prior.get('intent') == intent and (ep.get('citation_retry_turn') == prior['id'] or prior['status'] == 'invalid_proposal'):
+            # Rejected submissions are unsealed. Use one only as context for a fresh decision.
+            try:
+                inputs['unverified_previous_submission'] = owner_experiments.read_submission(dest.parent / prior['id'])
+            except (OSError, ValueError, RecursionError):
+                pass  # The diagnostic and authorized citations suffice when the draft is unavailable.
     if strategy:
         inputs['strategy_change'] = strategy
-    inputs['inconclusive_protected_controls'] = sorted(k for k in protected_controls(ep)
+    inputs['inconclusive_protected_controls'] = sorted(k for k in protected
         if (obs := inputs['results'].get(k, {})).get('tree') == tree
         and obs.get('patch') == digest('') and obs.get('status') == 'inconclusive')
     if comparisons_on_tree := reviewed_comparisons(target, tree):
@@ -492,7 +602,8 @@ def investigate(session, state, batch, target, data, tree, budget):
         with account(session, state, batch, ep, budget), stage as handle:
             subject = 'combined patch' if target is batch else f"task {target['id']}"
             emit('progress', message=f"Owner recovery · investigating {subject} · turn {len(turns)}")
-            value = validate(owner_providers.invoke(session, state, batch, 'supervisor', context), data, required, strategy, ep['controls'])
+            value = validate(owner_providers.invoke(session, state, batch, 'supervisor', context),
+                             data, required, strategy, ep['controls'], regressions=regressions, protected=protected)
             write_json(seal, value)
             turn['proposal_hash'] = hash_file(seal)
             session.save(state)
@@ -536,6 +647,7 @@ def supervise(session, state, batch, target, data, report):
         try:
             budget = owner_experiments.Budget(remaining(state['settings'], batch), TURN_SECONDS)
             value, turn = investigate(session, state, batch, target, data, tree, budget)
+            ep.pop('invalid_proposal_intent', None)
             turn['hypothesis'] = value['hypothesis']
             if value['action'] == 'stop':
                 turn.update(status='completed', outcome=value['focus'])
@@ -674,6 +786,17 @@ def supervise(session, state, batch, target, data, report):
             if exc.code not in ('invalid_experiment', 'recovery_timeout', 'output_limit'):
                 raise
             turn = ep['turns'][-1]
+            if exc.code == 'invalid_experiment' and not turn.get('proposal_hash'):
+                message = str(exc)
+                turn.update(status='invalid_proposal', outcome=message)
+                ep['last_observation'] = message
+                decision(batch, ep, 'invalid_proposal', message)
+                if ep.get('invalid_proposal_intent') == turn['intent']:
+                    return stop(session, state, batch, target, 'Recovery paused after two invalid proposals. '
+                                'Neither reached controller replay. ' + message, reason='invalid_proposal')
+                ep['invalid_proposal_intent'] = turn['intent']
+                session.save(state)
+                continue
             if (exc.code == 'recovery_timeout' and turn.get('proposal_hash')
                     and 'control_ids' not in turn and 'replay_offset_seconds' not in turn):
                 # Spend the next allowance on the sealed proposal, without another supervisor call.
@@ -785,7 +908,10 @@ def resume_stops(session, state, batch):
             ep = episode(session, state, batch, target, target.get('review') or target.get('implementation'))
         reason = ep.pop('paused_for', None)
         if reason == 'no_progress':
-            ep['control_investigation_tree'] = batch['checkpoint']['tree']
+            if legacy_citation_stop(batch, target):
+                ep['citation_retry_turn'] = ep['turns'][-1]['id']
+            else:
+                ep['control_investigation_tree'] = batch['checkpoint']['tree']
             ep['inconclusive'] = 0
         was_budget = reason == 'recovery_budget'
         ep['phase'] = ep.pop('resume_phase', 'investigating') if was_budget else 'investigating'

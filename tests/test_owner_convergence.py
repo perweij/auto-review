@@ -10,6 +10,49 @@ from pr_review.common import ApiError, read_json
 
 
 class RequirementHistoryTest(EngineFixture):
+    def test_revision_citation_is_bound_to_its_reviewed_regression(self):
+        batch = self.batch
+        batch['auto_commit'] = True
+        self.single_reviewer()
+        feedback, regression = finding('F3', blocking=True), finding('F7', blocking=True)
+        self.verdict('changes_requested', findings=[feedback, regression])
+        raw = read_json(self.result_file)
+        base = batch['baseline']
+        row = dict(kind='regression', blocker='F7', reference=base, source='The existing reader preserves ordering.',
+                   scenario='Read saved records', impact='The caller loses ordering.', reproducer='Compare both readers.')
+        raw['repair_basis'] = [row, dict(row, kind='feedback', blocker='F3', reference=self.keys[0],
+                                        source=self.data['feedback'][0]['comments'][0]['body'])]
+        self.result_file.write_text(json.dumps(raw))
+        _, review = acceptance.review_owner(self.session, self.state, batch, self.keys, self.data)
+        review['case_tree'] = batch['checkpoint']['tree']
+        entry = review['requirement_history']['R1-F7']
+        entry['original']['expected'] = 'The reader preserves the order of earlier records.'
+        covers = owner_recovery.blocker_id(acceptance.finding_text(regression))
+        other = owner_recovery.blocker_id(acceptance.finding_text(feedback))
+        required = owner_recovery.obligations(review)
+        citations = owner_recovery.regression_citations(batch, batch, review)
+        self.assertEqual({covers: dict(reference=base, quotes=[row['source'], entry['expected'], entry['original']['expected']])},
+                         citations)
+        # A saved final review predating finding_coverage reconstructs the same bindings.
+        del review['finding_coverage']
+        self.assertEqual(citations, owner_recovery.regression_citations(batch, batch, review))
+        self.assertFalse(owner_recovery.regression_citations(batch, batch, dict(review, case_tree='unrelated')))
+        probe = dict(name='Original reader', reference=base, quote=entry['original']['expected'], covers=[covers],
+                     argv=['true'], stdin='', predicts_pass=True)
+        def validate(**update):
+            proposal = dict(action='experiment', hypothesis='Reader changed.', focus='Check saved order.',
+                            patch='', probes=[dict(probe, **update)])
+            return owner_recovery.validate(proposal, self.data, required, regressions=citations)
+        self.assertTrue(validate())
+        for update in (dict(reference='f' * 40), dict(covers=[]), dict(covers=[covers, other]), dict(covers=[other]),
+                       dict(quote='Untested assumption.')):
+            with self.subTest(update=update), self.assertRaisesRegex(ApiError, 'Probe 1 .*original citation'):
+                validate(**update)
+        entry['original']['sources'] = [dict(row, reference='another revision')]
+        self.assertNotIn(entry['original']['expected'], owner_recovery.regression_citations(batch, batch, review)[covers]['quotes'])
+        entry['status'] = 'resolved'
+        self.assertEqual([row['source']], owner_recovery.regression_citations(batch, batch, review)[covers]['quotes'])
+
     def test_followup_links_variants_and_allows_late_regressions(self):
         self.batch['auto_commit'] = True
         self.single_reviewer()

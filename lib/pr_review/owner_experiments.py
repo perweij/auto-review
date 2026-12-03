@@ -35,7 +35,11 @@ Otherwise register a hypothesis, a distinct prediction per focused probe, and op
 implementation patch (unified git diff relative to this checkout, excluding the probes themselves).
 Each probe must run from the project root using argv and self-contained stdin, with no transient path.
 Exit 0 means the cited requirement holds, 1 means an observed behavioral mismatch, and 2 means inconclusive.
-Distinguish setup failures from a failed assertion. Quote the original requirement verbatim.
+Distinguish setup failures from a failed assertion. Cite a selected feedback key, pr or plan and quote
+its text verbatim. For a comparison-backed regression, regression_citations lists the permitted
+revision and exact quotes by required_coverage ID. Use that reference and one of its quotes for
+the corresponding blocker. Any unverified_previous_submission is a draft from a rejected attempt.
+Check its patch and probes, correct the reported error and submit your own decision.
 List in covers the required_coverage IDs that each probe actually exercises. Register probes for the reported
 blockers and failed or unavailable cases. Start with the reported public path. When supported, include
 a nearby passing behavior and a distinct retained boundary or earlier counterexample for the fixer to
@@ -153,6 +157,13 @@ def workspace(session, state, batch, tree, directory, budget, provider=None, pat
         verify_live(live, 'after', fixer_snapshot=fixer_snapshot)
 
 
+def read_submission(directory):
+    value = json.loads(test_evidence._read(directory, 'scratch/submitted-proposal.json', 4 * 1024 * 1024))
+    if not isinstance(value, dict):
+        raise ValueError('Expected a proposal object.')
+    return value
+
+
 def investigate(session, state, batch, context):
     choice = context['choice']
     budget = context['budget']
@@ -206,9 +217,7 @@ This submits the proposal immediately and ends your call. You can also return th
                 return False
             try:
                 # The rename is the provider's submission boundary. Snapshot its bytes before stopping it.
-                submitted = json.loads(test_evidence._read(scratch, submission.name, 4 * 1024 * 1024))
-                if not isinstance(submitted, dict):
-                    raise ValueError('Expected a proposal object.')
+                submitted = read_submission(directory)
             except (OSError, ValueError, RecursionError) as exc:
                 raise ApiError('invalid_experiment', f'Invalid early recovery submission: {exc}') from exc
             return True
