@@ -174,12 +174,21 @@ def compare_repairs(entries):
     return False
 
 
-def strategy(entries, current, blockers):
+def strategy(entries, rounds, blockers):
     redirect = {}
-    for requirement in current:
+    recent = rounds[-2:]
+    recurring_examples = set()
+    if (len(recent) == 2 and recent[0]['tree'] != recent[1]['tree']
+            and all(r.get('checked_repair', {}).get('tree') == r['tree'] for r in recent)):
+        previous, current = ({row['id'] for row in r.get('requirements', [])
+                              if row['relationship'] == 'another_example'} for r in recent)
+        recurring_examples = previous & current
+    for requirement in rounds[-1]['requirements']:
         key = requirement['id']
         entry = entries[key]
         if len(entry['repairs']) >= 2:
             redirect[key] = dict(expected=entry['expected'], previous_repairs=entry['repairs'][-2:],
                                  coverage=[blockers[row['blocker']] for row in requirement['sources']])
+            if key in recurring_examples:
+                redirect[key]['check_nearby_case'] = True
     return redirect

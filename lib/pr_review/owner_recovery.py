@@ -284,20 +284,32 @@ def strategy_controls(value, strategy, controls):
     if not isinstance(rows, list) or not rows or len(rows) > len(strategy):
         raise ApiError('invalid_experiment', 'Identify the recurring requirements tested by this experiment.')
     resolved = {}
+    boundaries = {}
     for row in rows:
         if (not isinstance(row, dict) or not all(isinstance(row.get(k), str) and row[k].strip()
                 for k in ('requirement', 'common_cause', 'different_approach', 'discriminator'))
                 or row['requirement'] not in strategy or row['requirement'] in resolved):
             raise ApiError('invalid_experiment', 'Identify the recurring requirement, common cause and different repair.')
-        name = row['discriminator']
-        matches = [p for p in value['probes'] if p['name'] == name]
-        probe = controls.get(name)
-        if matches:
-            probe = matches[0] if len(matches) == 1 else None
-        if not probe or not set(strategy[row['requirement']]['coverage']).intersection(probe['covers']):
-            raise ApiError('invalid_experiment', 'Register the distinguishing probe against the recurring requirement.')
-        resolved[row['requirement']] = controls_key(probe)
-    return resolved
+        key = row['requirement']
+        fields = [('discriminator', resolved)]
+        if strategy[key].get('check_nearby_case'):
+            fields.append(('boundary_check', boundaries))
+        for field, selected in fields:
+            name = row.get(field)
+            if not isinstance(name, str) or not name.strip():
+                raise ApiError('invalid_experiment', f'Identify the {field} probe for {key}.')
+            matches = [p for p in value['probes'] if p['name'] == name]
+            probe = controls.get(name)
+            if matches:
+                probe = matches[0] if len(matches) == 1 else None
+            if probe:
+                probe = controls.get(controls_key(probe), probe)
+            if not probe or not set(strategy[key]['coverage']).intersection(probe['covers']):
+                raise ApiError('invalid_experiment', f'Register the {field} probe against the recurring requirement.')
+            selected[key] = controls_key(probe)
+        if boundaries.get(key) == resolved[key]:
+            raise ApiError('invalid_experiment', 'Use a distinct probe for the nearby case and valid input.')
+    return resolved, boundaries
 
 
 def protected_controls(ep):
@@ -690,13 +702,19 @@ def supervise(session, state, batch, target, data, report):
             proposed.update(k for linked in alternatives.values() for k in linked)
             strategy = report.get('strategy_change') or {}
             discriminators = {}
+            boundaries = {}
             if strategy:
                 # A large set of independent requirements may need several partial experiments.
-                # Carry only discriminators sealed against this exact investigation intent.
+                # Carry checks only within the same investigation intent.
                 for earlier in ep['turns']:
                     if earlier.get('intent') == turn['intent']:
                         discriminators.update(earlier.get('discriminators', {}))
-                discriminators.update(strategy_controls(value, strategy, ep['controls']))
+                        boundaries.update(earlier.get('boundary_checks', {}))
+                selected, nearby = strategy_controls(value, strategy, ep['controls'])
+                discriminators.update(selected)
+                boundaries.update(nearby)
+                turn['boundary_checks'] = boundaries
+                proposed.update(boundaries.values())
                 turn['discriminators'] = discriminators
                 proposed.update(discriminators.values())
             protected = protected_controls(ep)
@@ -745,8 +763,9 @@ def supervise(session, state, batch, target, data, report):
             turn.update(status='completed', before=before, after=after)
             untested = strategy.keys() - discriminators.keys()
             undistinguished = set(discriminators.values()) - gained
-            if (gained and not untested and not undistinguished and not missing and not regressed
-                    and demonstrated not in ep.get('handoffs', [])):
+            unchecked_boundaries = [key for key, probe in boundaries.items() if after.get(probe) != 'pass']
+            if (gained and not missing and not regressed and not untested and not undistinguished
+                    and not unchecked_boundaries and demonstrated not in ep.get('handoffs', [])):
                 ep.setdefault('handoffs', []).append(demonstrated)
                 turn['proposed_controls'] = [controls_key(p) for p in value['probes']]
                 ep.update(phase='handoff', handoff_tree=tree, inconclusive=0, required_pass=[k for k in after if after[k] == 'pass'],
@@ -800,6 +819,9 @@ def supervise(session, state, batch, target, data, report):
                 message = 'Replay still needs passing evidence for ' + ', '.join(outstanding)
                 progressed = covered - previous or improvements - prior_improvements
                 ep['inconclusive'] = 0 if progressed else ep['inconclusive'] + 1
+            elif gained and unchecked_boundaries:
+                ep['inconclusive'] += 1
+                message = 'The nearby case and valid input must pass for ' + ', '.join(unchecked_boundaries)
             elif gained and undistinguished:
                 ep['inconclusive'] += 1
                 message = 'The distinguishing probe must fail on the rejected repair and pass on the proposed approach.'

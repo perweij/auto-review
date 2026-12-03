@@ -305,6 +305,43 @@ class SupervisionTest(unittest.TestCase):
         self.assertIn('Recovery candidate check', diagram)
         self.assertEqual(1, len(batch['supervision']['handoffs']))
 
+    def test_recurring_examples_require_passing_boundary_before_handoff(self):
+        key = owner_recovery.blocker_id('Wrong output')
+        redirect = {'R1-F1': dict(expected='Read selected output', coverage=[key], check_nearby_case=True,
+                    previous_repairs=[dict(approach='First repair'), dict(approach='Second repair')])}
+        original = self.f.model
+
+        def model(session, state, batch, role, data):
+            report = original(session, state, batch, role, data)
+            if role == 'review' and data.get('scope'):
+                report['strategy_change'] = redirect
+            return report
+
+        def answer():
+            value = proposal()
+            reader = value['probes'][0]
+            if len(self.supervisors) > 2:
+                return dict(action='stop', hypothesis='Fixer omitted the label.', focus='Inspect incomplete edit.', patch='', probes=[])
+            boundary = dict(reader, name='nearby and valid input', predicts_pass=False,
+                            stdin="from pathlib import Path\nassert Path('source.txt').read_text().strip()\n"
+                                  "assert Path('label.txt').is_file() and Path('label.txt').read_text().strip() == 'label'\n")
+            value['probes'].append(boundary)
+            if len(self.supervisors) == 2:
+                self.assertIn('nearby case', self.supervisors[-1]['input']['latest_observation'])
+                value['patch'] += LABEL_PATCH
+            value['strategy_change'] = [dict(requirement='R1-F1', common_cause='Missing shared state',
+                different_approach='Update shared state', discriminator=reader['name'], boundary_check=boundary['name'])]
+            return value
+
+        with patch.object(self.f, 'model', side_effect=model):
+            # The fixture fixer only writes source.txt. The actual-candidate gate must catch the missing label.
+            batch = self.drive(combined=True, answer=answer)
+        ep = batch['supervision']
+        self.assertTrue(any(t.get('boundary_checks') for t in ep['turns']))
+        self.assertEqual('paused', batch['status'])
+        self.assertEqual(1, len(ep['handoffs']))
+        self.assertEqual(2, len(self.review_trees))  # No independent review of the incomplete edit.
+
     def test_combined_recovery_verifies_again(self):
         batch = self.drive(combined=True)
         self.assertEqual('ready', batch['status'])

@@ -381,7 +381,9 @@ def _invoke(session, state, batch, role, context, failed_resume=None):
                              "or source-only evidence explicitly. Keep the checks within the selected requirements.\n")
         if context.get('strategy_change'):
             instructions += ("Follow the different approach in strategy_change. Apply its common-cause diagnosis and "
-                             "verify its distinguishing behavior on your actual candidate before returning.\n")
+                             "verify its distinguishing behavior on your actual candidate before returning. "
+                             "If a boundary_check is named, apply the rule across the reported examples and run "
+                             "the nearby case and its valid control on your candidate.\n")
         if context.get('supervision_probes'):
             from .owner_candidate import CandidateCheck
             target = batch
@@ -446,7 +448,7 @@ def _invoke(session, state, batch, role, context, failed_resume=None):
         context = dict(context, formatter_diff=owner_git.diff(session, saved['pre_format_tree'], before['tree']))
     prompt, context_directory = context_prompt(instructions, context, directory, materialize=resumed)
     if resumed:
-        handoff = {k: context[k] for k in ('task', 'review_findings', 'verification_cases', 'repair_focus', 'convergence')
+        handoff = {k: context[k] for k in ('task', 'review_findings', 'verification_cases', 'repair_focus', 'convergence', 'strategy_change')
                    if k in context}
         handoff.update(checkpoint=before['tree'], scratch=str(scratch), context_index=str(context_directory / 'index.json'))
         if context.get('formatter_diff'):

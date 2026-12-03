@@ -62,6 +62,11 @@ For each recurring ID addressed in this experiment register a discriminating pro
 in strategy_change. Cover additional IDs in later experiments when needed. The probe must exercise the
 requirement on its supported public path. For a repair handoff it must fail on the rejected candidate
 and pass with the proposed patch. Preserve prior counterexamples and nearby passing behavior.
+When a requirement has check_nearby_case, explain the rule that accounts for all its observed examples.
+In boundary_check name a separate executable probe exercising one nearby input that a fix limited to
+the latest example could mishandle, and a valid input that must keep passing. Derive both from the
+same cited contract. Assert both outcomes in that probe. It may already pass before the patch.
+Explain the prediction in different_approach. Use null for requirements without this flag.
 The controller replays the same probes on the unmodified candidate and with the patch. A demonstrated
 improvement must preserve passing controls. The normal fixer consumes the patch and focus as evidence,
 and independent review decides acceptance. Specify a focused handoff or the next discriminating check in focus.
@@ -183,6 +188,9 @@ def investigate(session, state, batch, context):
         shape = SCHEMA
         if context['input'].get('strategy_change'):
             strategy = owner_providers.obj({k: TEXT for k in ('requirement', 'common_cause', 'different_approach', 'discriminator')})
+            if any(row.get('check_nearby_case') for row in context['input']['strategy_change'].values()):
+                strategy['properties']['boundary_check'] = {'type': ['string', 'null']}
+                strategy['required'].append('boundary_check')
             shape = owner_providers.obj({**SCHEMA['properties'], 'strategy_change': {'type': 'array', 'items': strategy}})
         from . import owner_release
         scope_policy = '\n' + owner_release.POLICY if 'allow_scope_review' in context['input'] else ''

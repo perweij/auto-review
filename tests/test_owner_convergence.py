@@ -10,6 +10,27 @@ from pr_review.common import ApiError, read_json
 
 
 class RequirementHistoryTest(EngineFixture):
+    def test_boundary_check_requires_two_successive_repaired_examples_of_the_same_requirement(self):
+        def review(tree, key='R1', relation='another_example'):
+            row = dict(id=key, relationship=relation, sources=[dict(blocker='F1')])
+            return dict(tree=tree, checked_repair=dict(tree=tree), requirements=[row])
+        def strategy(*rounds):
+            entries = {'R1': dict(expected='Read existing records', repairs=[{}, {}])}
+            return owner_convergence.strategy(entries, rounds, {'F1': 'blocker'})['R1']
+        self.assertTrue(strategy(review('a'), review('b'))['check_nearby_case'])
+        for previous in (review('b'), review('a', 'R2'), review('a', relation='continued'),
+                         dict(review('a'), checked_repair={})):
+            self.assertNotIn('check_nearby_case', strategy(previous, review('b')))
+
+    def test_renaming_a_discriminator_does_not_make_it_a_boundary_check(self):
+        strategy = {'R1': {'coverage': ['a'], 'check_nearby_case': True}}
+        probe = dict(name='reported', covers=['a'], argv=['test'], stdin='')
+        row = dict(requirement='R1', common_cause='shared', different_approach='general rule',
+                   discriminator='reported', boundary_check='nearby')
+        value = dict(strategy_change=[row], probes=[probe, dict(probe, name='nearby')])
+        with self.assertRaisesRegex(ApiError, 'distinct probe'):
+            owner_recovery.strategy_controls(value, strategy, {})
+
     def test_opposite_failures_under_different_ids_prompt_a_comparison(self):
         older = dict(status='resolved', sources=[dict(reference='export-order')])
         new = dict(status='open', sources=[dict(reference='export-order')])

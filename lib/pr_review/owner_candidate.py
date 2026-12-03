@@ -45,6 +45,9 @@ def selection(ep):
     priority = dict.fromkeys([*turn.get('discriminators', {}).values(), *turn.get('proposed_controls', []), *required])
     ordered = [k for k in priority if k in required]
     failed = [k for k in ordered if before.get(k) == 'fail']
+    boundaries = [k for k in turn.get('boundary_checks', {}).values() if k in required]
+    if boundaries:
+        return list(dict.fromkeys([*failed[:1], *boundaries, *ordered]))[:3]
     if not failed:
         return ordered[:3]
     primary = failed[0]

@@ -796,7 +796,7 @@ def review_owner(session, state, batch, keys, data):
     if 'requirements' in result.value:
         entries = owner_convergence.history(batch['final_review_rounds'])
         projected['requirement_history'] = entries
-        if redirect := owner_convergence.strategy(entries, batch['final_review_rounds'][-1]['requirements'], blockers):
+        if redirect := owner_convergence.strategy(entries, batch['final_review_rounds'], blockers):
             projected['strategy_change'] = redirect
     if 'release_dispositions' in result.value:
         projected['release_dispositions'] = result.value['release_dispositions']
