@@ -541,6 +541,22 @@ else:
         with self.assertRaisesRegex(Refusal, "older sync-pr"):
             cli["branch_merge"](Mock(), self.root, {}, self.head, self.base, {}, dict(strategy="replay"))
 
+    def test_candidate_check_uses_sync_storage_for_checkout_and_runner(self):
+        logs = self.repo / ".git" / "checks"
+        self.stub("check-runner", """
+import tempfile
+scratch = Path(tempfile.gettempdir())
+checkout = Path(sys.argv[sys.argv.index('--cwd') + 1])
+logs = Path(sys.argv[sys.argv.index('--logs') + 1])
+assert scratch.parent == logs
+assert checkout.parent == scratch and (checkout / 'text').is_file()
+print(scratch)
+""")
+        with patch.dict(os.environ, SYNC_PR_PR_REVIEW=str(self.root / "check-runner")):
+            checked = core.verify_candidate(lambda *args: core.run(["git", *args], self.repo),
+                                            self.git("rev-parse", "HEAD^{tree}"), {}, [], logs)
+        self.assertFalse(Path(checked["results"].strip()).exists())
+
     def test_merge_candidate_requires_pinned_parents_and_clean_checkout(self):
         def git(*args):
             return subprocess.run(['git',*args],cwd=self.repo,capture_output=True,check=True)

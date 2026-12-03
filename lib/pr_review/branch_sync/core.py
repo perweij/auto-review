@@ -24,8 +24,10 @@ class Refusal(Exception):
     pass
 
 
-def run(args, cwd=None, data=None, check=True, timeout=15 * 60):
+def run(args, cwd=None, data=None, check=True, timeout=15 * 60, *, tmpdir=None):
     env = dict(os.environ, LC_ALL="C", GH_PROMPT_DISABLED="1", GIT_TERMINAL_PROMPT="0")
+    if tmpdir is not None:
+        env["TMPDIR"] = str(tmpdir)
     if cwd:
         env = {k: v for k, v in env.items() if not k.startswith("GIT_") or k == "GIT_TERMINAL_PROMPT"}
     result = subprocess.run(args, cwd=cwd, env=env, input=data or b"", capture_output=True,
@@ -292,7 +294,8 @@ def verify_candidate(git, tree, profile, checks, logs):
     snapshot = git("rev-parse", "HEAD").stdout.decode().strip()
     if git("rev-parse", snapshot + "^{tree}").stdout.decode().strip() != tree:
         snapshot = git("commit-tree", tree, "-p", "HEAD", "-m", "Verification snapshot").stdout.decode().strip()
-    with tempfile.TemporaryDirectory() as scratch:
+    # Keep the detached checkout and runner on the sync storage volume.
+    with tempfile.TemporaryDirectory(dir=logs.resolve()) as scratch:
         checkout = Path(scratch) / "checkout"
         git("worktree", "add", "--detach", str(checkout), snapshot)
         try:
@@ -300,7 +303,7 @@ def verify_candidate(git, tree, profile, checks, logs):
             request.write_text(json.dumps(dict(profile, tree=tree, checks=checks)))
             cli = environment_cli()
             result = run([cli, "environment", "run-checks", "--file", str(request), "--cwd",
-                          str(checkout), "--logs", str(logs)], check=False, timeout=2 * 60 * 60)
+                          str(checkout), "--logs", str(logs)], check=False, timeout=2 * 60 * 60, tmpdir=scratch)
             detail = (result.stdout + result.stderr).decode(errors="replace")
             (logs / "result.log").write_text(detail)
             if result.returncode:
