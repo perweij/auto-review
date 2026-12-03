@@ -40,6 +40,11 @@ class RequirementHistoryTest(EngineFixture):
         citations = owner_recovery.regression_citations(batch, batch, review)
         self.assertEqual({covers: dict(reference=base, quotes=[row['source'], entry['expected'], entry['original']['expected']])},
                          citations)
+        self.assertTrue(owner_recovery.first_combined_regression(dict(batch, repairs=0), review))
+        for changes in (dict(repairs=1), dict(repairs=0, verify_only=True)):
+            self.assertFalse(owner_recovery.first_combined_regression(dict(batch, **changes), review))
+        for basis in ([raw['repair_basis'][1]], [dict(row, reference='unverified')]):
+            self.assertFalse(owner_recovery.first_combined_regression(dict(batch, repairs=0), dict(review, repair_basis=basis)))
         # A saved final review predating finding_coverage reconstructs the same bindings.
         del review['finding_coverage']
         self.assertEqual(citations, owner_recovery.regression_citations(batch, batch, review))

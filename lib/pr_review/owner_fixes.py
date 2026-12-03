@@ -967,7 +967,7 @@ def final_review(session, state, batch):
             batch.update(status='paused', recovery_stop=diagnosis(review), error=diagnosis(review))
             return
         repair = not batch.get("verify_only") and repairable(review) and batch["repairs"] < 1
-        if automatic(batch) and not repair:
+        if automatic(batch) and (not repair or owner_recovery.first_combined_regression(batch, review)):
             if repairable(review) or any(o['status'] == 'clarify' for o in review['outcomes']):
                 repair = recovery_plan(session, state, batch, batch, data, review)
             elif not review['complete']:

@@ -71,6 +71,30 @@ class SupervisionTest(unittest.TestCase):
             view = self.f.request('owner-fix', batch=batch_id) if batch_id else self.f.fix(auto_commit=True)
             return view['batches'][-1]
 
+    def test_pinned_combined_regression_checks_first_repair(self):
+        from engine_stub import owner_review
+
+        def reviewed(*args):
+            result, review = owner_review(*args)
+            review['finding_coverage'] = {text: owner_recovery.blocker_id(text) for text in review['blocking']}
+            return result, review
+
+        def experiment():
+            value = proposal()
+            probe = value['probes'][0]
+            citation = self.supervisors[-1]['input']['regression_citations'][probe['covers'][0]]
+            probe.update(reference=citation['reference'], quote=citation['quotes'][0])
+            return value
+
+        with patch('pr_review.acceptance.review_owner', side_effect=reviewed):
+            batch = self.drive(combined=True, regression=True, answer=experiment)
+        self.assertEqual('ready', batch['status'])
+        self.assertEqual(1, batch['repairs'])
+        self.assertEqual(1, len(self.supervisors))
+        self.assertEqual(2, len(self.review_trees))
+        self.assertNotEqual(*self.review_trees)
+        self.assertEqual('verified', batch['supervision']['phase'])
+
     def test_cross_finding_comparison_replays_same_probes_on_both_candidates(self):
         from engine_stub import owner_review
         baseline = self.f.git('rev-parse', self.f.head + '^{tree}')

@@ -38,7 +38,8 @@ Exit 0 means the cited requirement holds, 1 means an observed behavioral mismatc
 Distinguish setup failures from a failed assertion. Cite a selected feedback key, pr or plan and quote
 its text verbatim. For a comparison-backed regression, regression_citations lists the permitted
 revision and exact quotes by required_coverage ID. Use that reference and one of its quotes for
-the corresponding blocker. Any unverified_previous_submission is a draft from a rejected attempt.
+the corresponding blocker. When the evidence supports both compatibility and rejection, check a valid
+historical input and the corresponding incompatible change. Any unverified_previous_submission is a draft from a rejected attempt.
 Check its patch and probes, correct the reported error and submit your own decision.
 List in covers the required_coverage IDs that each probe actually exercises. Register probes for the reported
 blockers and failed or unavailable cases. Start with the reported public path. When supported, include

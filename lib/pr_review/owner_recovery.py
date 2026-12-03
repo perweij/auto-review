@@ -199,6 +199,12 @@ def regression_citations(batch, target, report):
     return citations
 
 
+def first_combined_regression(batch, report):
+    """Use early supervision only for an independently attributed, pinned regression."""
+    return (batch['repairs'] == 0 and eligible(batch, report)
+            and bool(regression_citations(batch, batch, report)))
+
+
 def cites_protected_comparison(probe, value, required, controls, protected):
     """A replacement measurement can retain a protected citation after that blocker leaves review."""
     pairs = value.get('comparisons')
@@ -651,7 +657,10 @@ def supervise(session, state, batch, target, data, report):
     ep['phase'] = 'investigating'
     if not ep.get('trace') or ep.get('review_trace') != batch.get('trace_candidate'):
         source = target.get('trace_result') if target is not batch else trace.marked('acceptance_result')
-        decision(batch, ep, 'investigate', report.get('summary', 'Investigate the remaining failure'), source,
+        summary = report.get('summary', 'Investigate the remaining failure')
+        if target is batch and first_combined_regression(batch, report):
+            summary = 'Check the cited revision regression before the first combined repair. ' + summary
+        decision(batch, ep, 'investigate', summary, source,
                  batch.get('trace_candidate'))
         ep['review_trace'] = batch.get('trace_candidate')
     batch['recovery_planning'] = target['id']
