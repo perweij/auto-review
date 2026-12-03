@@ -1,4 +1,5 @@
 """Forge foundation contracts without requiring a second forge transport."""
+from types import SimpleNamespace
 import sys
 from pathlib import Path
 import unittest
@@ -9,6 +10,19 @@ from pr_review.common import ApiError
 
 
 class ForgeTest(unittest.TestCase):
+    def test_github_page_read_recovers_from_one_io_timeout(self):
+        from pr_review.forge_github import pages
+        repo = SimpleNamespace(host='github.com', cwd='.')
+        timeout = ApiError('command_failed', 'Get "https://api.github.com/": dial tcp: i/o timeout')
+        with patch('pr_review.forge_github.command', side_effect=[timeout, SimpleNamespace(stdout='[[1],[2]]')]) as run:
+            self.assertEqual(pages(repo, 'repos/owner/repo/pulls/7/comments'), [1, 2])
+            self.assertEqual(run.call_args_list[0], run.call_args_list[1])
+        for failure, count in ((timeout, 2), (ApiError('command_failed', 'HTTP 403'), 1),
+                               (ApiError('cancelled', 'cancelled'), 1)):
+            with patch('pr_review.forge_github.command', side_effect=failure) as run, self.assertRaises(ApiError):
+                pages(repo, 'repos/owner/repo/pulls/7/comments')
+            self.assertEqual(run.call_count, count)
+
     def test_github_compatibility(self):
         github = adapter()
         project = github.project('Enterprise.Example/Owner/Repo')

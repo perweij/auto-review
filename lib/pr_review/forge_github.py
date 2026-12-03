@@ -32,7 +32,15 @@ def metadata(repository, destination=None):
     return value
 
 def pages(repository, endpoint, kind="array"):
-    result = command(["gh", "api", "--hostname", repository.host, "--paginate", "--slurp", endpoint], cwd=repository.cwd)
+    args = ["gh", "api", "--hostname", repository.host, "--paginate", "--slurp", endpoint]
+    try:
+        result = command(args, cwd=repository.cwd)
+    except ApiError as exc:
+        if exc.code != "command_failed" or "i/o timeout" not in str(exc).lower():
+            raise
+        from .events import emit
+        emit("progress", message="GitHub timed out reading pages. Retrying the read once.")
+        result = command(args, cwd=repository.cwd)
     try:
         pages = json.loads(result.stdout)
         if not isinstance(pages, list):
