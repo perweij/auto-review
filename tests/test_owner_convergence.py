@@ -10,6 +10,13 @@ from pr_review.common import ApiError, read_json
 
 
 class RequirementHistoryTest(EngineFixture):
+    def test_opposite_failures_under_different_ids_prompt_a_comparison(self):
+        older = dict(status='resolved', sources=[dict(reference='export-order')])
+        new = dict(status='open', sources=[dict(reference='export-order')])
+        self.assertTrue(owner_convergence.compare_repairs({'R1-F1': older, 'R2-F3': new}))
+        self.assertFalse(owner_convergence.compare_repairs({'R2-F3': new}))
+        self.assertFalse(owner_convergence.compare_repairs({'R1-F1': older, 'R2-F3': dict(new, sources=[])}))
+
     def test_revision_citation_is_bound_to_its_reviewed_regression(self):
         batch = self.batch
         batch['auto_commit'] = True

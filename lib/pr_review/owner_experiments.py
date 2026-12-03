@@ -183,6 +183,14 @@ def investigate(session, state, batch, context):
         if context['input'].get('strategy_change'):
             strategy = owner_providers.obj({k: TEXT for k in ('requirement', 'common_cause', 'different_approach', 'discriminator')})
             shape = owner_providers.obj({**SCHEMA['properties'], 'strategy_change': {'type': 'array', 'items': strategy}})
+        from . import owner_release
+        scope_policy = '\n' + owner_release.POLICY if 'allow_scope_review' in context['input'] else ''
+        if context['input'].get('allow_scope_review'):
+            shape = owner_providers.obj({**shape['properties'], 'action': {'type': 'string',
+                                        'enum': ['experiment', 'stop', 'scope_review']}})
+            scope_policy += ('\nUse scope_review with empty probes and patch only when a reproduced '
+                'material release choice requires independent reassessment. Cite the conflicting interpretations '
+                'and their observed consequences in hypothesis and focus. A failed or unavailable check needs investigation.')
         write_json(schema, shape)
         submission = scratch / 'submitted-proposal.json'
         handoff = f"""
@@ -200,7 +208,7 @@ checkout, use this Python snippet to submit the complete object atomically.
     temporary.replace(destination)
 This submits the proposal immediately and ends your call. You can also return the structured final response.
 """
-        prompt, files = owner_providers.context_prompt(INSTRUCTIONS + handoff + note + '\n', context['input'], directory)
+        prompt, files = owner_providers.context_prompt(INSTRUCTIONS + scope_policy + handoff + note + '\n', context['input'], directory)
         atomic_bytes(directory / 'prompt.txt', prompt.encode())
         argv = owner_providers.argv(choice, runtime, 'fix', directory, schema)
         if choice['provider'] == 'claude':

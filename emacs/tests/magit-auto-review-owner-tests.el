@@ -87,6 +87,22 @@
         (forward-line 1))
       (string-join (nreverse lines) "\n"))))
 
+(ert-deftest owner/answer-release-sends-edited-boundary-on-displayed-question ()
+  (let* ((q '((id . "q1") (question . "Support optional groups?") (boundary . "Optional output")
+              (protected . ("task/order"))))
+         (batch `((id . "b1") (release_question . ,q)))
+         sent)
+    (cl-letf (((symbol-function 'magit-auto-review-owner--resume-target) (lambda () batch))
+              ((symbol-function 'magit-auto-review-owner--request) (lambda (_ &rest fields) fields))
+              ((symbol-function 'read-char-choice)
+               (lambda (prompt _) (should (string-match-p "task/order" prompt)) ?b))
+              ((symbol-function 'read-string) (lambda (&rest _) "Defer optional grouping"))
+              ((symbol-function 'magit-auto-review-owner--start) (lambda (request) (setq sent request))))
+      (magit-auto-review-owner-answer-release)
+      (should (equal "q1" (alist-get 'question_id sent)))
+      (should (equal "boundary" (alist-get 'release_choice sent)))
+      (should (equal "Defer optional grouping" (alist-get 'release_boundary sent))))))
+
 (ert-deftest owner/finish-from-fix-moves-only-its-feedback-to-history ()
   (owner-test-buffer
    (magit-auto-review-owner--accept (owner-test-completed-local-view))

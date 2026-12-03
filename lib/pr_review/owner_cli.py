@@ -12,7 +12,7 @@ from .processes import cancellation_scope
 
 def main(argv):
     parser = argparse.ArgumentParser(prog="pr-review owner")
-    actions = ["publish-report", "report", "open", "import", "discover", "read", "reconcile", "refresh", "fix", "resume", "diff", "prepare-commit", "associate", "prepare", "publish", "recover", "triage", "reply", "settings", "resolve", "reopen", "cancel"]
+    actions = ["publish-report", "report", "open", "import", "discover", "read", "reconcile", "refresh", "fix", "resume", "answer", "diff", "prepare-commit", "associate", "prepare", "publish", "recover", "triage", "reply", "settings", "resolve", "reopen", "cancel"]
     parser.add_argument("pr", nargs="?", help="PR number or URL (optional with --session)")
     parser.add_argument("action", nargs="?", default="read", choices=actions)
     parser.add_argument("--session")
@@ -20,6 +20,9 @@ def main(argv):
     parser.add_argument("-R", "--repo", dest="repository")
     parser.add_argument("--item", dest="items", action="append")
     parser.add_argument("--batch")
+    parser.add_argument("--question-id", help="identity of the pending release decision")
+    parser.add_argument("--release-choice", choices=("require", "defer", "boundary"))
+    parser.add_argument("--release-boundary", help="maintainer-defined release boundary for this batch")
     parser.add_argument("--task")
     parser.add_argument("--unit", help="logical fix commit to prepare or inspect")
     parser.add_argument("--skip", action="append", default=[])
@@ -104,7 +107,9 @@ def main(argv):
                 request["item"] = args["items"][0]
             if action in ("resolve", "reopen"):
                 request.update(command="owner-thread-state", resolved=action == "resolve", item=(args.get("items") or [None])[0])
-            if action == "resume":
+            if action == "answer" and not (args.get("question_id") and args.get("release_choice")):
+                raise ApiError("invalid_request", "Inspect the pending question and supply --question-id and --release-choice.")
+            if action in ("resume", "answer"):
                 request.update(command="owner-fix", batch=args.get("batch") or (view["batches"][-1]["id"] if view["batches"] else None))
                 if not request["batch"]:
                     raise ApiError("invalid_request", "No saved batch to resume.")

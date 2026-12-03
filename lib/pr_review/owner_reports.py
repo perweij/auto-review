@@ -39,6 +39,13 @@ def generate(session, state, batch):
     data = session_report.report_data(journal, calls, outcome=batch['status'], shared_ledger=True)
     data['owner'] = dict(batch=batch['id'], url=state.get('url'),
                          candidate=batch['checkpoint']['tree'], verify_only=batch.get('verify_only', False))
+    if batch.get('release_answers'):
+        from .owner_release import decisions
+        active = {answer['id'] for answer in decisions(batch)}
+        data['owner']['release_answers'] = [dict(answer, active=answer['id'] in active) for answer in batch['release_answers']]
+        data['owner']['release_dispositions'] = batch.get('review', {}).get('release_dispositions', [])
+    if batch.get('release_question'):
+        data['owner']['release_question'] = batch['release_question']['question']
     if batch.get('scope_observations'):
         data['owner']['observations'] = batch['scope_observations']
     fields, body = session_report.write_report(root(session, batch) / 'reports', data)

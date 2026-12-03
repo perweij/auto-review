@@ -217,8 +217,9 @@ def cites_protected_comparison(probe, value, required, controls, protected):
     return False
 
 
-def validate(value, data, required, strategy=None, controls=None, *, regressions=None, protected=()):
-    if not isinstance(value, dict) or value.get('action') not in ('stop', 'experiment'):
+def validate(value, data, required, strategy=None, controls=None, *, regressions=None, protected=(), allow_scope=False):
+    actions = ('stop', 'experiment', 'scope_review') if allow_scope else ('stop', 'experiment')
+    if not isinstance(value, dict) or value.get('action') not in actions:
         raise ApiError('invalid_experiment', 'Choose a recovery experiment or explain the stop.')
     for field in ('focus', 'hypothesis', 'patch'):
         if not isinstance(value.get(field), str) or len(value[field]) > (256000 if field == 'patch' else 8000):
@@ -228,6 +229,8 @@ def validate(value, data, required, strategy=None, controls=None, *, regressions
     probes = value.get('probes')
     if not isinstance(probes, list) or len(probes) > 4:
         raise ApiError('invalid_experiment', 'Register at most four focused probes per investigation.')
+    if value['action'] == 'scope_review' and (probes or value['patch'] or value.get('comparisons') or value.get('strategy_change')):
+        raise ApiError('invalid_experiment', 'Request independent scope review separately from repair experiments.')
     refs = owner_scope.sources(data)
     scope = data.get('repair_scope', {})
     pinned = {scope[k] for k in ('baseline', 'head', 'base') if scope.get(k)}
@@ -360,7 +363,7 @@ def measured_alternatives(results, unresolved, alternatives, observations):
     return comparisons
 
 
-def observe(session, state, batch, target, tree, control_ids, patch='', *, budget, preview=None):
+def observe(session, state, batch, target, tree, control_ids, patch='', *, budget, preview=None, historical=False):
     ep = target['supervision']
     root = directory(session, batch, target)
     outcomes = {}
@@ -382,7 +385,7 @@ def observe(session, state, batch, target, tree, control_ids, patch='', *, budge
                 with trace.stage('recovery/probe', inputs=sources, key=key, context={'batch': batch['id']}) as handle:
                     variant = 'with patch' if patch else 'unchanged'
                     emit('progress', message=f"Owner recovery · checking {probe['name']} on {tree[:12]} ({variant})")
-                    kwargs = {'fixer_snapshot': True} if preview is not None else {}
+                    kwargs = {'fixer_snapshot': True} if preview is not None and not historical else {}
                     value = owner_experiments.replay(session, state, batch, tree, dest, probe, patch, budget, **kwargs)
                     path = dest / 'receipt.json'
                     detail = f"{probe['name']} on {tree[:12]} ({variant}): {value['status']}. "
@@ -537,15 +540,20 @@ def investigate(session, state, batch, target, data, tree, budget):
     strategy = ep['evidence'].get('strategy_change')
     regressions = regression_citations(batch, target, ep['evidence'])
     protected = protected_controls(ep)
+    evidence = ep['evidence']
+    allow_scope = (target is batch and evidence.get('assessment') == 'changes_requested'
+                   and bool(evidence.get('repair_basis')) and evidence.get('case_tree') == tree
+                   and all(c['status'] in ('tested', 'source_traced') for c in evidence.get('case_results', []))
+                   and ep.get('scope_review_tree') != tree)
     dest = directory(session, batch, target) / turn.get('replays', turn['id'])
     seal = dest / 'proposal.json'
     budget.active_deadline -= turn.get('active_seconds', 0) - turn.get('replay_offset_seconds', 0)
     if turn.get('proposal_hash'):
         value = sealed_proposal(session, batch, target, turn)
         ep['trace'] = trace.reuse('recovery/investigation', seal, {'status': 'proposal'}, inputs=[ep.get('trace')])
-        return validate(value, data, required, strategy, ep['controls'], regressions=regressions, protected=protected), turn
+        return validate(value, data, required, strategy, ep['controls'], regressions=regressions, protected=protected, allow_scope=allow_scope), turn
     budget.check()
-    history = [{k: t[k] for k in ('id', 'tree', 'hypothesis', 'outcome', 'before', 'after', 'measured_alternatives', 'discriminators') if k in t}
+    history = [{k: t[k] for k in ('id', 'tree', 'hypothesis', 'outcome', 'before', 'after', 'candidate_comparison', 'measured_alternatives', 'discriminators') if k in t}
                for t in turns[:-1]]
     previous = [entry for group in target.get('previous_recoveries', []) for entry in group] + target.get('recovery_attempts', [])
     recent, comparisons = recent_attempts(batch, tree, {i['key'] for i in data['feedback']})
@@ -563,6 +571,11 @@ def investigate(session, state, batch, target, data, tree, budget):
                   prior_plans=[e.get('plan', {}).get('basis', 'Direct repair') for e in previous],
                   history=history, controls=ep['controls'], results=ep.get('observations', {}), latest_observation=ep.get('last_observation'),
                   current_candidate=tree, prior_candidate=held_tree, elapsed_seconds=int(ep['elapsed']))
+    if target is batch:
+        inputs['allow_scope_review'] = allow_scope
+        from . import owner_convergence
+        if comparisons and owner_convergence.compare_repairs(ep['evidence'].get('requirement_history', {})):
+            turn['comparison_tree'] = comparisons[0]
     if regressions:
         inputs['regression_citations'] = regressions
     if data.get('approved_issue_plan') and data['approved_issue_plan'] != inputs['repair_scope'].get('plan'):
@@ -603,7 +616,7 @@ def investigate(session, state, batch, target, data, tree, budget):
             subject = 'combined patch' if target is batch else f"task {target['id']}"
             emit('progress', message=f"Owner recovery · investigating {subject} · turn {len(turns)}")
             value = validate(owner_providers.invoke(session, state, batch, 'supervisor', context),
-                             data, required, strategy, ep['controls'], regressions=regressions, protected=protected)
+                             data, required, strategy, ep['controls'], regressions=regressions, protected=protected, allow_scope=allow_scope)
             write_json(seal, value)
             turn['proposal_hash'] = hash_file(seal)
             session.save(state)
@@ -649,6 +662,12 @@ def supervise(session, state, batch, target, data, report):
             value, turn = investigate(session, state, batch, target, data, tree, budget)
             ep.pop('invalid_proposal_intent', None)
             turn['hypothesis'] = value['hypothesis']
+            if value['action'] == 'scope_review':
+                ep.update(phase='reverify', scope_review_tree=tree, scope_reassessment=value['hypothesis'] + ' ' + value['focus'])
+                turn.update(status='completed', outcome='Independent review of release scope requested.')
+                decision(batch, ep, 'scope_reassessment', ep['scope_reassessment'])
+                session.save(state)
+                return True
             if value['action'] == 'stop':
                 turn.update(status='completed', outcome=value['focus'])
                 return stop(session, state, batch, target, value['focus'])
@@ -688,6 +707,17 @@ def supervise(session, state, batch, target, data, report):
                 held = observe(session, state, batch, target, held_tree, control_ids, budget=budget)
                 turn['held'] = held
             before = observe(session, state, batch, target, tree, control_ids, budget=budget)
+            comparison = turn.get('comparison_tree')
+            if comparison and comparison != tree and proposed:
+                selected = [k for k in control_ids if k in proposed]
+                # Include one known passing neighbor even for a single proposed discriminator.
+                neighbor = next((k for k in control_ids if k in protected and k not in proposed), None)
+                if neighbor:
+                    selected.append(neighbor)
+                prior = held if comparison == held_tree else observe(
+                    session, state, batch, target, comparison, selected, budget=budget, preview={}, historical=True)
+                turn['candidate_comparison'] = {comparison: {k: prior[k] for k in selected},
+                                                tree: {k: before[k] for k in selected}}
             reviewed = supported_controls(reviewed_comparisons(target, tree), before, ep['observations'])
             if reviewed:
                 turn['reviewed_comparisons'] = reviewed
@@ -834,6 +864,10 @@ def handoff(session, batch, target, data):
         if held and held['tree'] != batch['checkpoint']['tree']:
             target['before'] = copy.deepcopy(batch['checkpoint'])
             data['task_diff'] = ''
+    if comparison := turn.get('candidate_comparison'):
+        data['candidate_comparison'] = {tree: [{'probe': ep['controls'][k]['name'], 'status': status}
+                                               for k, status in results.items()]
+                                        for tree, results in comparison.items()}
     focus = ep['focus']
     if turn.get('repair_dispute'):
         focus += ('\nIndependent review verified the disputed requirement on the starting candidate. '

@@ -67,6 +67,8 @@ def graph(data, *, compact, limit=None):
             key, label = row['id'], row['role']
             if label.startswith('control/recovery_'):
                 label = 'Recovery ' + label[len('control/recovery_'):].replace('_', ' ')
+            elif label.startswith('control/release_'):
+                label = 'Release decision · ' + label.removeprefix('control/release_').replace('_', ' ')
             elif label.startswith('recovery/'):
                 label = row['category']
         if key not in groups:
@@ -163,6 +165,20 @@ def render(data, bounded=False, directory=None):
                      ('Read-only verification.' if owner.get('verify_only') else 'Fixing round.'),
                      'This is a local execution snapshot; it does not establish that changes were pushed or replies published.', '']
     text += [f"- {safe(r['role'])}: {r['seconds']/60:.1f} minutes" for r in sorted(rows, key=lambda r: r['seconds'], reverse=True)[:3]]
+    owner = data.get('owner', {})
+    if owner.get('release_question'):
+        text += ['', 'Pending release decision', '', safe(owner['release_question'])]
+    if owner.get('release_answers'):
+        text += ['', 'Maintainer release decisions', '']
+        for decision in owner['release_answers']:
+            effect = decision['fix_effect'] if decision['choice'] == 'require' else decision['defer_effect']
+            status = '' if decision['active'] else 'Earlier contract · '
+            text.append('- ' + safe(f"{status}{decision['choice']} · {decision['behavior']} · {effect}"))
+            if decision.get('release_boundary'):
+                text.append('  ' + safe(decision['release_boundary']))
+            for row in owner.get('release_dispositions', []):
+                if row['decision'] == decision['id']:
+                    text.append('  ' + safe(row['status'] + ' · ' + row['evidence']))
     if not bounded and data.get('owner', {}).get('observations'):
         text += ['', 'Owner review observations:', '']
         text += ['- ' + safe(item) for item in data['owner']['observations']]

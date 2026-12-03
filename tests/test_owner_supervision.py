@@ -71,6 +71,51 @@ class SupervisionTest(unittest.TestCase):
             view = self.f.request('owner-fix', batch=batch_id) if batch_id else self.f.fix(auto_commit=True)
             return view['batches'][-1]
 
+    def test_cross_finding_comparison_replays_same_probes_on_both_candidates(self):
+        from engine_stub import owner_review
+        baseline = self.f.git('rev-parse', self.f.head + '^{tree}')
+        def independently_review(*args):
+            result, review = owner_review(*args)
+            review['requirement_history'] = {
+                'R1-F1': dict(status='resolved', sources=[{'reference': 'thread:T1'}]),
+                'R2-F3': dict(status='open', sources=[{'reference': 'thread:T1'}])}
+            return result, review
+
+        def paired():
+            value = proposal()
+            new = dict(value['probes'][0], name='Preserve changed output', covers=[], predicts_pass=True,
+                       stdin="from pathlib import Path\nraise SystemExit(Path('source.txt').read_text() not in "
+                             "('fixed\\n', 'recovered\\n'))")
+            value['probes'].append(new)
+            return value
+        with patch('pr_review.acceptance.review_owner', side_effect=independently_review), patch(
+                'pr_review.owner_recovery.recent_attempts', return_value=([], [baseline])):
+            batch = self.drive(combined=True, answer=paired)
+        self.assertEqual('ready', batch['status'])
+        turn = batch['supervision']['turns'][0]
+        matrix = turn['candidate_comparison']
+        self.assertEqual(set(matrix[baseline]), set(matrix[turn['tree']]))
+        guard = owner_recovery.controls_key(paired()['probes'][1])
+        self.assertEqual('fail', matrix[baseline][guard])
+        self.assertEqual('pass', matrix[turn['tree']][guard])
+
+    def test_scope_reassessment_returns_to_independent_review_once_on_same_tree(self):
+        def answer():
+            inputs = self.supervisors[-1]['input']
+            if len(self.supervisors) == 1:
+                self.assertTrue(inputs['allow_scope_review'])
+                return dict(action='scope_review', patch='', probes=[], comparisons=[],
+                            hypothesis='The observations leave two supported release interpretations.',
+                            focus='Independently assess the consequence against the selected requirement.')
+            self.assertFalse(inputs['allow_scope_review'])
+            return proposal()
+        batch = self.drive(combined=True, answer=answer)
+        self.assertEqual('ready', batch['status'])
+        self.assertEqual(2, len(self.supervisors))
+        self.assertGreaterEqual(self.review_trees.count(self.supervisors[0]['tree']), 2)
+        self.assertNotIn('release_question', batch)
+        self.assertNotIn('release_answers', batch)
+
     def test_successful_round_never_starts_an_investigation(self):
         batch = self.f.fix(auto_commit=True)['batches'][-1]
         self.assertEqual('ready', batch['status'])

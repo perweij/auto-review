@@ -600,7 +600,7 @@ class RecoveryTest(unittest.TestCase):
         self.assertEqual(len(batch['recovery_attempts']), 2)
         self.assertNotIn('commit_execution', batch)
 
-    def test_new_final_blockers_converge_after_combined_plan_budget(self):
+    def test_combined_budget_exhaustion_preserves_unattributed_blocker(self):
         rounds = iter(range(100))
         def model(*args):
             value = self.t.model(*args)
@@ -612,8 +612,10 @@ class RecoveryTest(unittest.TestCase):
         with patch('pr_review.owner_providers.invoke', side_effect=model):
             batch = self.t.fix(auto_commit=True)['batches'][-1]
         self.assertEqual(len(batch['recovery_attempts']), owner_fixes.MAX_RECOVERY_PLANS)
-        self.assertEqual(1, len(batch['review']['deferred_after_plan_budget']))
-        self.assertEqual('complete', batch['commit_execution']['status'])
+        self.assertTrue(batch['review']['blocking'])
+        self.assertEqual('paused', batch['status'])
+        self.assertNotIn('commit_execution', batch)
+        self.assertNotIn('release_question', batch)
 
     def test_external_edit_before_setting_aside_a_candidate_is_preserved(self):
         def model(*args):

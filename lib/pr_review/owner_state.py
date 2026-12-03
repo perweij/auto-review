@@ -281,7 +281,7 @@ def _cancelled_planner(attempt, baseline_tree):
 
 def can_retry_final_recovery(batch):
     statuses = {task.get('status') for task in batch.get('tasks', [])}
-    return (batch.get('status') == 'paused' and bool(batch.get('recovery_stop'))
+    return (batch.get('status') == 'paused' and bool(batch.get('recovery_stop')) and not batch.get('release_question')
             and batch.get('execution_kind') != 'issue_harness' and not batch.get('discussion_stale')
             and batch.get('supervision', {}).get('phase') != 'stopped'
             and 'complete' in statuses and statuses <= {'complete', 'skipped'}

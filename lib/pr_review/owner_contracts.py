@@ -75,11 +75,21 @@ def combined(tasks):
             if task['status'] == 'complete' for case in task_cases(task)]
 
 
-def final_cases(batch):
+def retained_task_cases(batch):
     required = combined(batch.get('tasks', []))
     revised = {row['id']: row for row in batch.get('case_reconciliations', [])}
     return [revised[c['id']]['after'] if c['id'] in revised and revised[c['id']]['before'] == c else c
             for c in required]
+
+
+def final_cases(batch):
+    from .owner_release import decisions
+    required = retained_task_cases(batch)
+    for answer in decisions(batch):
+        if answer['choice'] == 'require':
+            required.append(dict(id='release/' + answer['id'], intent='change', scenario=answer['evidence'],
+                                 expected=answer['behavior'], basis='Maintainer decision ' + answer['id']))
+    return required
 
 
 def corrections(report, data):

@@ -1,10 +1,40 @@
 import unittest
 
-from pr_review import owner_scope
+from pr_review import owner_release, owner_scope
 from pr_review.common import ApiError
 
 
 class OwnerScopeTest(unittest.TestCase):
+    def test_synthetic_variant_can_reopen_a_named_deferral(self):
+        decisions = [dict(id='case', choice='defer')]
+        row = dict(decision='case', status='reopened', finding='F9',
+                   evidence='Alternate chunking reordered an existing caller’s saved records.')
+        value = dict(assessment='changes_requested', findings=[dict(id='F9', blocking=True)])
+        with self.assertRaisesRegex(ApiError, 'Reopening'):
+            owner_release.check_dispositions([row], value, decisions)
+        value['repair_basis'] = [dict(kind='regression', blocker='F9', reproducer='Compare both readers.')]
+        owner_release.check_dispositions([row], value, decisions)
+        with self.assertRaises(ApiError):
+            owner_release.check_dispositions([dict(row, status='deferred')], value, decisions)
+        with self.assertRaises(ApiError):
+            owner_release.check_dispositions([], value, decisions)
+
+    def test_failed_checks_and_technical_failures_cannot_be_deferred(self):
+        content = 'Preserve the order of exported records.'
+        data = dict(feedback=[dict(key='thread', comments=[dict(body=content)])])
+        q = dict.fromkeys(owner_release.FIELDS, 'The same inputs can have different optional groupings.')
+        q.update(reference='thread', quote=content, finding='F1')
+        review = dict(assessment='needs_input', questions=['Support the optional grouping?'],
+                      findings=[dict(id='F1', blocking=False, validity='CONFIRMED')], case_results=[])
+        owner_release.validate(q, review, data)
+        for changes in (dict(verification_blockers=['missing tool']), dict(case_results=[dict(status='failed')]),
+                        dict(findings=[dict(id='F1', blocking=True, validity='CONFIRMED')]),
+                        dict(case_results=[dict(status='unavailable')])):
+            with self.assertRaises(ApiError):
+                owner_release.validate(q, dict(review, **changes), data)
+        with self.assertRaises(ApiError):
+            owner_release.validate(dict(q, quote='Invented requirement'), review, data)
+
     def test_same_finding_changes_disposition_with_original_contract(self):
         finding = dict(blocker='F1', kind='requirement', reference='pr', source='readers follow a moved directory',
                        scenario='Rename output during verification', impact='Reader loses its input')

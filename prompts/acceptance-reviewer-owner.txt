@@ -8,3 +8,7 @@ behaviors. Use requirement_history IDs to distinguish another example of an open
 defect from a separate defect or a regression introduced by the repair. A new
 blocker needs support from selected feedback, an original requirement or a material
 regression on an established caller. Keep speculative extensions in observations.
+
+Check any maintainer decisions in repair_scope against the actual behavior. A generated
+example can expose an established regression. Explain that connection even if the
+example resembles a deferred case. Record confirmed deferred consequences in the report.

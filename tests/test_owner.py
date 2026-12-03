@@ -328,6 +328,7 @@ class OwnerTest(unittest.TestCase):
         first = self.handoff(review, ["p1"])
         key = first["items"][0]
         state = review.load()
+        original_body = state["comments"][0]["body"]
         state["comments"][1]["body"] = "Unrelated edit"
         review.save(state)
         again = self.handoff(review, ["p1"])
@@ -339,10 +340,10 @@ class OwnerTest(unittest.TestCase):
         review.save(state)
         unchanged = self.request("owner-refresh")
         local = next(i for i in unchanged["feedback"] if i["key"] == key)
-        self.assertEqual(local["comments"][0]["body"], "Original finding 1")
+        self.assertEqual(local["comments"][0]["body"], original_body)
         updated = self.handoff(review, ["p1"])["owner"]
         self.assertEqual(updated["feedback"][0]["comments"][0]["body"], "Changed requirement")
-        self.assertEqual(updated["feedback"][0]["versions"][0]["comments"][0]["body"], "Original finding 1")
+        self.assertEqual(updated["feedback"][0]["versions"][0]["comments"][0]["body"], original_body)
         self.assertTrue(updated["batches"][-1]["discussion_stale"])
         with self.assertRaises(ApiError) as caught:
             self.request("owner-fix", batch=updated["batches"][-1]["id"])

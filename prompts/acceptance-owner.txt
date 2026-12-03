@@ -37,3 +37,20 @@ previous_dispositions with current evidence. Use unverified for a previously ope
 requirement the current incomplete assessment could not measure. Use the
 repair_comparison and earlier counterexamples to focus rechecks. A newly discovered failure may block when it violates a supported
 requirement or demonstrates a material regression on an established caller.
+
+When the schema includes release_question, return null ordinarily. Use it with needs_input
+only for one reproduced observation after established obligations pass. Link its confirmed
+finding ID and state the desired observable behavior if the maintainer chooses require, an original reference and verbatim quote, the
+evidence that leaves the release choice open, the consequence of each choice and a proposed
+narrow boundary. Explain which callers and requirements remain protected. Check any earlier
+decision before asking again. Independent in-scope evidence always warrants assessment.
+Account for each active deferral in release_dispositions when supplied. Link a remaining
+limitation to its observation, or a reopened behavior to its blocking finding and independent
+in-scope evidence. For resolved behavior give the check on this tree and use a null finding.
+Use unverified with a null finding for an incomplete assessment.
+The answer already accounts for the evidence recorded in the question, including its observable
+impact. Replaying that example or citing the same general requirement again cannot reopen it.
+For reopened, identify either a newly failed retained case by its exact ID in failed_case
+(null otherwise), or a separately demonstrated supported-caller regression with a pinned-revision regression
+repair_basis and a focused reproducer. State the additional behavior and what the comparison showed.
+Keep the recorded consequence visible as deferred when these checks find no additional violation.

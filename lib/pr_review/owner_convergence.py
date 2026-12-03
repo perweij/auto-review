@@ -158,6 +158,22 @@ def record(batch, review, value, previous):
         break
 
 
+def compare_repairs(entries):
+    """Select paired checks when repeated repairs or related obligations could trade failures."""
+    active = [entry for entry in entries.values() if entry['status'] == 'open']
+    if any(entry.get('repairs') or len(entry.get('counterexamples', [])) > 1 for entry in active):
+        return True
+    # A new ID may expose the opposite failure under the same source. The
+    # shared reference justifies a comparison, never a shared disposition.
+    references = set()
+    for entry in sorted(entries.values(), key=lambda e: e['status'] == 'open'):
+        current = {row['reference'] for row in entry.get('sources', [])}
+        if entry['status'] == 'open' and current.intersection(references):
+            return True
+        references.update(current)
+    return False
+
+
 def strategy(entries, current, blockers):
     redirect = {}
     for requirement in current:

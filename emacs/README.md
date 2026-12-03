@@ -238,6 +238,24 @@ inherited task check model. The generated execution diagram records the evidence
 handoff and outcome. Press `r` to investigate an eligible saved technical stop.
 After two inconclusive turns Owner holds the task and shows the diagnosis. If selected feedback
 changed, inspect it and use `p` to replan and resume.
+
+During automatic final review, Owner can pause for a release-scope decision.
+Press `D` on the fix to see the observed consequence, the evidence for fixing
+it and the protected cases. Require the behavior, defer the named behavior, or
+edit a boundary for this batch. The answer resumes independent verification.
+Plain `r` redisplays a pending question. The execution report records the answer
+and the assessed limitations.
+
+The same decision is available from the terminal. Read the batch for its
+pending `release_question.id`, then use the displayed ID in the answer.
+
+```sh
+bin/pr-review owner 123 answer --batch "$batch" --question-id "$question" --release-choice require
+```
+
+Use `--release-choice defer` for the named behavior, or `--release-choice boundary`
+with `--release-boundary "…"` for an explicit batch boundary.
+
 Other operations retain explicit completion and stopped/error messages.
 
 Owner `F` is unbound; interactive provider handoff is deferred. Reviewer `F`

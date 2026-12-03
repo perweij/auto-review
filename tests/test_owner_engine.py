@@ -4,6 +4,8 @@ Per-task checks stay one lightweight ``owner_providers.invoke(role='review')`` c
 final verification is the engine with scripted providers, real Git and the unchanged guards.
 """
 import copy
+import io
+from contextlib import redirect_stdout
 import json
 import os
 from pathlib import Path
@@ -12,7 +14,7 @@ from unittest.mock import patch
 
 import test_issue_steps
 from engine_fixture import ScriptedProviders, finding
-from pr_review import owner_commit, owner_contracts, owner_git, owner_state
+from pr_review import owner_commit, owner_contracts, owner_git, owner_providers, owner_state
 from pr_review.common import ApiError
 
 
@@ -68,6 +70,100 @@ class OwnerEngineTest(ScriptedProviders, unittest.TestCase):
         return total
 
     # ---- the real engine is the final review -----------------------------------------------------------
+    def release_question(self):
+        self.verdict('needs_input', findings=[finding(source='reviewer-1')], questions=['Support nested groups?'])
+        value = json.loads(self.result_file.read_text())
+        value['release_question'] = dict(finding='F1', behavior='Preserve nested groups in the export.',
+            reference=self.f.key, quote='Implement config then pipeline.', scope_evidence='Nested exports lack a caller.',
+            fix_effect='Add a nested export mode.', defer_effect='The nested export remains flat.',
+            boundary='Defer nested exports without an established caller.')
+        self.result_file.write_text(json.dumps(value))
+        view = self.f.start(auto_commit=True)
+        return view['batches'][-1]
+
+    def test_answered_release_question_resumes_independent_review(self):
+        batch = self.release_question()
+        question = batch['release_question']
+        self.assertEqual('paused', batch['status'])
+        runs = self.synthesis_runs()
+        resume = lambda **fields: self.base.request('owner-fix', batch=batch['id'], **fields)['batches'][-1]
+        self.assertEqual(question, resume()['release_question'])
+        self.assertEqual(runs, self.synthesis_runs())
+        self.verdict(findings=[finding(source='reviewer-1')])
+        value = json.loads(self.result_file.read_text())
+        value['release_dispositions'] = [dict(decision=question['id'], status='deferred', finding='F1',
+                                               evidence='The optional nested export remains flat.')]
+        self.result_file.write_text(json.dumps(value))
+        answer = dict(question_id=question['id'], release_choice='boundary', release_boundary=question['boundary'])
+        batch = resume(**answer)
+        self.assertEqual('complete', batch['commit_execution']['status'])
+        self.assertEqual(runs + 1, self.synthesis_runs())
+        self.assertEqual(question['boundary'], batch['release_answers'][0]['release_boundary'])
+        self.assertEqual(batch['release_answers'], resume(**answer)['release_answers'])
+        with self.assertRaisesRegex(ApiError, 'current batch'):
+            resume(question_id=question['id'], release_choice='defer')
+        self.assertEqual('ready', self.sync()['status'])
+        from pr_review.owner_reports import root
+        body = (root(self.session, batch) / 'reports/session.md').read_text()
+        self.assertIn(question['defer_effect'], body)
+        self.assertIn('Release decision · boundary', body)
+
+    def test_new_supported_regression_survives_named_deferral_and_reaches_fixer(self):
+        batch = self.release_question()
+        key = batch['release_question']['id']
+        regression = finding('F2', source='reviewer-1', blocking=True)
+        regression.update(title='Chunk boundaries reorder exported records',
+                          evidence='The established consumer reads a different record order on chunked input.')
+        self.verdict('changes_requested', findings=[regression])
+        value = json.loads(self.result_file.read_text())
+        value['release_dispositions'] = [dict(decision=key, status='reopened', finding='F2', evidence=regression['evidence'])]
+        value['repair_basis'] = [dict(kind='regression', blocker='F2', reference=batch['baseline'],
+            source='The existing export reader.', scenario='Export identical records split at a different boundary.',
+            impact=regression['evidence'], reproducer='Compare record IDs read from flat and chunked exports.')]
+        self.result_file.write_text(json.dumps(value))
+        invoke = owner_providers.invoke
+        def model(session, state, batch, role, context):
+            result = invoke(session, state, batch, role, context)
+            if role == 'fix' and context.get('scope'):
+                self.verdict()
+                accepted = json.loads(self.result_file.read_text())
+                accepted['release_dispositions'] = [dict(decision=key, status='resolved', finding=None,
+                                                         evidence='Checked identical ordering across chunk boundaries.')]
+                self.result_file.write_text(json.dumps(accepted))
+            return result
+        with patch('pr_review.owner_providers.invoke', side_effect=model):
+            result = self.base.request('owner-fix', batch=batch['id'], question_id=key, release_choice='defer')
+        batch = result['batches'][-1]
+        self.assertEqual('ready', batch['status'])
+        self.assertEqual(1, batch['repairs'])
+        self.assertIn('Chunk boundaries', self.repairs[-1]['blocking'][0])
+
+    def test_retry_after_interrupted_answer_preserves_the_decision(self):
+        batch = self.release_question()
+        key = batch['release_question']['id']
+        request = dict(batch=batch['id'], question_id=key, release_choice='require')
+        with patch.object(owner_providers, 'preflight', side_effect=ApiError('model_failed', 'Preflight interrupted')):
+            with self.assertRaisesRegex(ApiError, 'Preflight interrupted'):
+                self.base.request('owner-fix', **request)
+        self.assertEqual([key], [row['id'] for row in self.sync()['release_answers']])
+        self.verdict(cases=[dict(id='release/' + key, status='tested', evidence='Confirmed nested export')])
+        batch = self.base.request('owner-fix', **request)['batches'][-1]
+        self.assertEqual('ready', batch['status'])
+        self.assertEqual(1, len(batch['release_answers']))
+
+    def test_required_release_behavior_gets_independent_case(self):
+        batch = self.release_question()
+        key = batch['release_question']['id']
+        self.verdict(cases=[dict(id='release/' + key, status='tested', evidence='Confirmed nested export')])
+        from pr_review.owner_cli import main
+        with redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(0, main(['answer', '--session', str(self.session.path), '--batch', batch['id'],
+                                      '--question-id', key, '--release-choice', 'require']))
+        batch = json.loads(output.getvalue())['batches'][-1]
+        self.assertEqual('ready', batch['status'])
+        self.assertTrue(owner_contracts.current(batch))
+        self.assertEqual(key, batch['release_answers'][0]['id'])
+
     def test_task_checks_stay_single_lightweight_calls_and_final_verification_uses_the_engine(self):
         self.use(final_review={'reviewer_slots': [{'id': 'reviewer-1', **self.SYNTHESIS},
                                                   {'id': 'reviewer-2', **self.SYNTHESIS}],

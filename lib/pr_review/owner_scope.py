@@ -45,7 +45,10 @@ DIRECT_FIX_POLICY = (
 
 
 def contract(batch):
-    return batch.get('repair_scope', {'version': 1, 'baseline': batch['baseline']})
+    from .owner_release import decisions
+    scope = batch.get('repair_scope', {'version': 1, 'baseline': batch['baseline']})
+    answers = decisions(batch)
+    return dict(scope, decisions=answers) if answers else scope
 
 
 def remember_observations(batch, report):
@@ -84,6 +87,8 @@ def validate(rows, blockers, scope, keys, *, require_reproducer=False):
     references = {'feedback': set(keys),
                   'regression': {scope.get(k) for k in ('baseline', 'base', 'head')},
                   'requirement': {k for k in ('pr', 'plan') if scope.get(k)}}
+    required = {a['id']: a['behavior'] for a in scope.get('decisions', []) if a['choice'] == 'require'}
+    references['requirement'].update(required)
     seen = set()
     for row in rows:
         fields = ('kind', 'blocker', 'reference', 'source', 'scenario', 'impact')
@@ -94,7 +99,7 @@ def validate(rows, blockers, scope, keys, *, require_reproducer=False):
         if row['reference'] not in references.get(row['kind'], set()) or row['blocker'] in seen:
             invalid(f"unknown reference or duplicate blocker for {row['blocker']}")
         if row['kind'] == 'requirement':
-            original = scope[row['reference']]
+            original = required.get(row['reference']) or scope[row['reference']]
             text = original if isinstance(original, str) else json.dumps(original, ensure_ascii=False)
             if row['source'] not in text:
                 invalid('quote the original requirement in source')
@@ -109,6 +114,7 @@ def sources(data):
                           if c.get('body') and not c.get('system')]
             for item in data['feedback']}
     scope = data.get('repair_scope', {})
+    refs.update({a['id']: [a['behavior']] for a in scope.get('decisions', []) if a['choice'] == 'require'})
     if isinstance(scope.get('pr'), str):
         refs['pr'] = [scope['pr']]
     plan = data.get('approved_issue_plan') or scope.get('plan')

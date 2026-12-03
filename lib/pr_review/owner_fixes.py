@@ -4,7 +4,7 @@ from datetime import datetime
 import re
 import uuid
 
-from . import owner_recovery, owner_scope
+from . import owner_recovery, owner_release, owner_scope
 from .forge_context import owner_change
 
 from . import usage, owner_reports, session_trace
@@ -908,6 +908,9 @@ def final_review(session, state, batch):
             batch.update(status='paused', error=batch.get('recovery_stop'))
             return
         review_scope(batch, batch, data)
+        ep = batch.get('supervision', {})
+        if ep.get('scope_review_tree') == batch['checkpoint']['tree']:
+            data['scope_reassessment'] = ep['scope_reassessment']
         last_fix = next((a for a in reversed(batch.get('attempts', [])) if a['role'] == 'fix'), {})
         if (last_fix.get('after', {}).get('tree') == batch['checkpoint']['tree']
                 and last_fix.get('status') == 'complete' and isinstance(last_fix.get('result'), dict)
@@ -939,11 +942,15 @@ def final_review(session, state, batch):
         except ApiError as exc:
             session_trace.invalidate(session_trace.reference(result.artifact), exc)
             raise
-        if automatic(batch) and not batch.get('supervision'):
-            review = converge(batch, review, data)
+        # A combined review has independent evidence. Exhausting a planning
+        # budget cannot reclassify one of its blockers as optional.
         owner_scope.remember_observations(batch, review)
         batch["review"] = review
         batch['review_tree'] = batch['checkpoint']['tree']
+        if question := review.get('release_question'):
+            owner_release.pause(batch, question, review)
+            session.save(state)
+            return
         if successful(review):
             batch.pop('verification_blocked', None)
             if batch.get('supervision'):
@@ -1125,6 +1132,10 @@ def execute(session, state, request):
 
 def _execute(session, state, request):
     """Caller holds only the owner execution lock throughout inference."""
+    answering = any(k in request for k in ('question_id', 'release_choice', 'release_boundary'))
+    if answering and (not request.get('batch') or 'auto_commit' in request or any(request.get(k) for k in
+            ('adopt', 'replan', 'skip', 'retry_final_recovery', 'verify_only'))):
+        raise ApiError('invalid_request', 'Answer a pending release question on its existing batch.')
     retry_final = request.get('retry_final_recovery', False)
     if type(retry_final) is not bool:
         raise ApiError('invalid_request', 'retry_final_recovery must be a Boolean.')
@@ -1194,6 +1205,19 @@ def _execute(session, state, request):
                     if head != batch["baseline"]:
                         completing = True
                         raise ApiError("stale_source", "This batch has entered committing; reconcile and start a new batch before replanning or adopting changes.")
+                if answering:
+                    try:
+                        if batch.get('discussion_stale'):
+                            raise ApiError('stale_decision', 'Read the changed feedback before answering.')
+                        record = owner_release.prepare_answer(batch, request)
+                    except ApiError:
+                        batch = None  # Invalid input must preserve an already verified batch.
+                        raise
+                    if record is None:
+                        # An interrupted answer can finish on the ordinary resume path.
+                        if batch.get('release_question') or batch['status'] == 'ready':
+                            return session.view(state)
+                        answering = False
                 if batch["status"] == "ready" and not controls and (batch.get("auto_commit") or "auto_commit" in request or batch.get("commit_execution")):
                     if batch.get("auto_commit"):
                         owner_reports.attach(session, state, batch)
@@ -1331,6 +1355,21 @@ def _execute(session, state, request):
                     from . import owner_reports
                     owner_reports.attach(session, state, batch, new=True)
             workspace.trust(session, state, batch["checkpoint"]["tree"], approval=request.get("trusted_snapshot"))
+            if batch.get('release_question'):
+                question = batch['release_question']
+                if (batch.get('discussion_stale') or question['binding'] != owner_release.binding(batch)
+                        or question['tree'] != batch['checkpoint']['tree']):
+                    if answering:
+                        batch = None
+                        raise ApiError('stale_decision', 'The release evidence changed. Resume to reassess.')
+                    batch.pop('release_question')
+                    reset_recovery(batch)
+                elif answering:
+                    owner_release.apply_answer(batch, record)
+                    session.save(state)
+                else:
+                    emit('progress', message=batch['release_question']['question'])
+                    return session.view(state)
             if is_harness and request.get('batch') and not request.get('rerun_review') and any(
                     r.get('environment_setup_failed') and r['tree'] == batch['checkpoint']['tree']
                     and r.get('epoch') == batch.get('review_reruns', {}).get('synthesis')
