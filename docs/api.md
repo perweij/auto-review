@@ -557,7 +557,13 @@ task owns its partial changes. The exception is a completed combined repair whos
 only contract defect was proposing new verification cases: a plain resume ignores
 the proposals, records their IDs in the attempt's `ignored_case_proposals`, and
 continues if the remaining evidence covers every retained case and reports success.
-A proposal that reuses a retained ID still requires adoption. Adoption rechecks started work and preserves queued
+A proposal that reuses a retained ID still requires adoption. A combined repair
+call that failed without changing anything, such as one stopped by a provider usage
+limit, also needs no adoption: when the worktree, ignored files and Git admin match
+the attempt's `before` state, a plain resume marks the attempt `unchanged_on_resume`
+and continues. An unanswered supervisor hand-off (phase `gate`) returns to phase
+`handoff`, so the sealed proposal goes to the fixer again without another
+investigation; the retry counts as a repair. Adoption rechecks started work and preserves queued
 tasks' initial fixer stage. A `clarify` outcome requires an answer before further
 repairs. In automatic completion mode, the planner can cite an existing requirement
 that answers the question. Otherwise the task records the decision needed. A batch

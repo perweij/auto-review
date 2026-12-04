@@ -368,6 +368,62 @@ class SupervisionTest(unittest.TestCase):
         self.assertEqual(3, len(self.review_trees))
         self.assertEqual(batch['final_tree'], self.review_trees[-1])
 
+    def failed_handoff(self, partial=False):
+        """Fail the first supervised combined fixer call like a provider usage limit."""
+        real, focus = self.f.model, []
+
+        def model(session, state, batch, role, data):
+            if role == 'fix' and data.get('supervision_probes') and not focus:
+                focus.append(data['repair_focus'])
+                before = batch['checkpoint']
+                if partial:
+                    Path(state['worktree'], 'source.txt').write_text('partial\n')
+                batch['checkpoint'] = owner_git.checkpoint(session, state, 'fix after')
+                batch['attempts'].append(dict(role='fix', status='failed', before=before, after=batch['checkpoint'],
+                                              git_admin_before=batch['git_admin'], error='Claude usage limit reached'))
+                raise ApiError('model_failed', 'Claude usage limit reached: resets 11:10am (UTC).')
+            return real(session, state, batch, role, data)
+        self.f.model = model
+        with self.assertRaises(ApiError):
+            self.drive(combined=True)
+        self.f.model = real
+        batch = self.f.request('owner-read')['batches'][-1]
+        self.assertEqual(('paused', 'gate'), (batch['status'], batch['supervision']['phase']))
+        self.assertTrue(batch['combined_repair_pending'])
+        return batch, focus
+
+    def test_unchanged_failed_handoff_is_sent_to_the_fixer_again_on_plain_resume(self):
+        batch, focus = self.failed_handoff()
+        fixes = []
+        real = self.f.model
+
+        def model(session, state, batch, role, data):
+            if role == 'fix':
+                fixes.append(data['repair_focus'])
+            return real(session, state, batch, role, data)
+        self.f.model = model
+        resumed = self.drive(combined=True, batch_id=batch['id'])
+        self.assertEqual('ready', resumed['status'])
+        self.assertEqual(1, len(self.supervisors))          # the sealed proposal is reused
+        self.assertEqual(focus, fixes)                      # by one fixer call, before any further review
+        self.assertEqual(batch['repairs'] + 1, resumed['repairs'])
+        self.assertEqual(3, len(self.review_trees))
+        self.assertNotIn('combined_repair_pending', resumed)
+        retried = next(a for a in resumed['attempts'] if a.get('status') == 'failed')
+        self.assertIn('unchanged_on_resume', retried)
+        self.assertNotIn('adopted_at', retried)
+        self.assertNotIn('gate_failed', json.dumps(resumed['supervision']))
+
+    def test_failed_handoff_that_changed_files_still_requires_adoption(self):
+        batch, _ = self.failed_handoff(partial=True)
+        with patch('pr_review.owner_providers.invoke') as paid, self.assertRaises(ApiError) as caught:
+            self.f.request('owner-fix', batch=batch['id'])
+        paid.assert_not_called()
+        self.assertEqual('interrupted_task', caught.exception.code)
+        saved = self.f.request('owner-read')['batches'][-1]
+        self.assertEqual('gate', saved['supervision']['phase'])
+        self.assertNotIn('unchanged_on_resume', saved['attempts'][-1])
+
     def test_two_inconclusive_turns_reuse_evidence_and_resume_without_cost(self):
         batch = self.drive(answer=lambda: proposal(''))
         ep = batch['tasks'][0]['supervision']

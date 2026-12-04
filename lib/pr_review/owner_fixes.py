@@ -297,6 +297,36 @@ def recover_combined_repair(batch, snapshot, last):
     emit('progress', message=message)
 
 
+def retry_unchanged_repair(batch, snapshot, identity, last):
+    """Retry a combined repair call that failed without changing anything.
+
+    A provider failure such as a usage limit can end the call before any edit.
+    When the worktree, ignored files and Git admin all match the state before
+    the call, nothing needs adoption. An unanswered supervisor hand-off goes
+    back to the fixer, because the gate would measure the unchanged candidate."""
+    before = last.get('before') or {}
+    if (last.get('role') != 'fix' or last.get('status') not in ('failed', 'interrupted') or last.get('adopted_at')
+            or not batch['tasks'] or any(t['status'] not in ('complete', 'skipped') for t in batch['tasks'])
+            or not before.get('tree') or not before.get('ignored_digest')
+            or snapshot['tree'] != before['tree'] or snapshot['tree'] != batch['checkpoint']['tree']
+            or snapshot.get('ignored_digest') != before['ignored_digest']
+            or not last.get('git_admin_before') or last['git_admin_before'] != identity):
+        return False
+    batch.pop('combined_repair_pending', None)
+    last['unchanged_on_resume'] = now()
+    ep = batch.get('supervision') or {}
+    if ep.get('phase') in ('gate', 'handoff') and ep.get('handoff_tree') == snapshot['tree']:
+        ep['phase'] = 'handoff'
+        message = "The failed combined repair changed nothing; sending the supervisor's proposal to the fixer again."
+    else:
+        message = 'The failed combined repair changed nothing; continuing from the saved review.'
+    recorded = session_trace.decision('repair_retried', sources=[batch.get('trace_candidate')],
+                                      summary=message, key=before.get('ref') or before['tree'])
+    batch['trace_candidate'] = recorded or batch.get('trace_candidate')
+    emit('progress', message=message)
+    return True
+
+
 def disputed_expectation(report):
     needs_decision = report.get('complete') is False or any(o['status'] == 'clarify' for o in report.get('outcomes', []))
     return needs_decision and any(r['status'] == 'failed' for r in report.get('case_results', []))
@@ -1335,12 +1365,14 @@ def _execute(session, state, request):
                         raise ApiError('invalid_request', 'Choose existing tasks to skip.')
                     # Older versions did not persist a combined-repair marker.
                     last = batch['attempts'][-1] if batch['attempts'] else {}
+                    unchanged = False
                     if not orphaned and not controls and not batch.get('integrity_failure'):
                         recover_completed_repair(batch, snapshot, last)
                         if not request.get('adopt'):
                             recover_combined_repair(batch, snapshot, last)
+                        unchanged = retry_unchanged_repair(batch, snapshot, identity, last)
                     interrupted = {t['id'] for t in batch['tasks'] if t['status'] in ('fixing', 'repairing')}
-                    if (last.get('role') == 'fix' and last.get('status') in ('failed', 'interrupted') and not last.get('adopted_at')
+                    if (not unchanged and last.get('role') == 'fix' and last.get('status') in ('failed', 'interrupted') and not last.get('adopted_at')
                             and batch['tasks'] and all(t['status'] in ('complete', 'skipped') for t in batch['tasks'])):
                         batch['combined_repair_pending'] = True
                     # An orphaned engine stage never forces adoption: the tree and Git

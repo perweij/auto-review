@@ -987,7 +987,11 @@ Adopting partial work preserves the initial fix step for tasks that have not yet
 started. A failed combined repair also requires explicit adoption before review
 can continue, unless its only problem was proposing new verification cases. A
 plain resume then ignores those proposals, keeps the repair and continues with
-final review. If selected feedback was deleted, skip its affected task, then replan
+final review. A combined repair that failed before changing anything, for example
+because the provider's usage limit was reached, also resumes without adoption; a
+pending supervisor proposal is sent to the fixer again. Such stops name the
+provider and quote its message, for example `Claude usage limit reached: You've hit
+your 5-hour limit · resets 11:10am (UTC)`; resume after the reset. If selected feedback was deleted, skip its affected task, then replan
 the remaining work; skipped tasks stay in history. A failed authentication probe
 does not discard an otherwise unchanged, verified fix.
 
