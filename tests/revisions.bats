@@ -51,7 +51,8 @@ SH
     advance_head
     jq 'map(.body_md="Fresh finding body")' "$FIXTURE/latest-findings.json" > "$FIXTURE/findings.json"
     run_review; assert_success
-    draft_is '.comments[0].body=="Fresh finding body" and .comments[0].status=="unstaged"'
+    # The replacement draft gains the model-assessment footer; the old human text does not transfer.
+    draft_is '.comments[0].body=="Fresh finding body\n\nModel assessment: F1: Medium · non-blocking" and .comments[0].status=="unstaged"'
     stages=$(stage_log)
     tty_drafts "history|show $generation|i p1|current|recover $generation p1|q"; assert_success
     [[ $output == *'Human-written text'* ]]
