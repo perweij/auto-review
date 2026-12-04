@@ -374,6 +374,79 @@ class ContractWorkflowTest(unittest.TestCase):
         batch['review']['case_tree']='different tree'
         self.assertFalse(contracts.current(batch))
 
+    def combined_repair_proposing(self, propose):
+        """Run an auto-commit batch whose combined repair proposes ``propose(retained cases)``."""
+        original=self.provider.side_effect
+        repairs=[]
+        def integration(session,state,batch,role,context):
+            if role=='fix' and context.get('scope'):
+                repairs.append(context)
+                proposal=propose(context['verification_cases'])
+                before=batch['checkpoint']
+                (Path(state['worktree'])/'config.txt').write_text('Integrated configuration\n')
+                batch['checkpoint']=owner_git.checkpoint(session,state,'integration repair')
+                retained=[c for c in context['verification_cases'] if c['id'] not in {p['id'] for p in proposal}]
+                report={**result(retained+proposal),'verification_cases':proposal,
+                        'summary':'Repaired interaction','checks':['Focused regression passed'],
+                        'outcomes':[{'item':self.fixture.key,'status':'fixed','evidence':'Interaction corrected'}]}
+                batch['attempts'].append(dict(role='fix',status='complete',before=before,after=batch['checkpoint'],
+                                              git_admin_before=batch['git_admin'],result=copy.deepcopy(report)))
+                return report
+            value=original(session,state,batch,role,context)
+            if role=='review' and context.get('scope') and not repairs:
+                value['blocking']=['Interaction needs correction']
+                value['case_results'][0]['status']='failed'
+            return value
+        self.provider.side_effect=integration
+        with self.assertRaises(ApiError):
+            self.fixture.start(auto_commit=True)
+        batch=self.fixture.owner.load()['batches'][-1]
+        self.assertTrue(batch['combined_repair_pending'])
+        return batch, repairs
+
+    def test_resume_keeps_a_combined_repair_that_only_proposed_new_cases(self):
+        extra=case('r1f1/new-boundary','change')
+        batch,repairs=self.combined_repair_proposing(lambda retained:[extra])
+        resumed=self.fixture.start(batch=batch['id'])['batches'][-1]
+        self.assertEqual(1,len(repairs))
+        self.assertNotIn('combined_repair_pending',resumed)
+        self.assertEqual(['r1f1/new-boundary'],resumed['attempts'][-1]['ignored_case_proposals'])
+        self.assertTrue(contracts.current(resumed))
+        self.assertNotIn('r1f1/new-boundary',[r['id'] for r in resumed['review']['case_results']])
+        self.assertEqual(resumed['attempts'][-1]['after']['tree'],resumed['final_tree'])
+        trace=json.loads((Path(self.fixture.owner.path)/'batch-reports'/batch['id']/'execution-trace.json').read_text())
+        self.assertIn('control/repair_recovered',[s['role'] for s in trace['stages']])
+
+    def test_a_combined_repair_that_rewrites_a_retained_case_still_requires_adoption(self):
+        batch,repairs=self.combined_repair_proposing(
+            lambda retained:[{**retained[-1],'expected':'A different requirement'}])
+        with self.assertRaisesRegex(ApiError,'adopt'):
+            self.fixture.start(batch=batch['id'])
+        self.assertNotIn('ignored_case_proposals',self.fixture.owner.load()['batches'][-1]['attempts'][-1])
+        self.assertEqual(1,len(repairs))
+
+    def test_combined_repair_schema_requires_each_retained_case_and_no_additions(self):
+        self.fixture.start()
+        state=self.fixture.owner.load();batch=state['batches'][-1]
+        required=contracts.combined(batch['tasks'])
+        schemas=[]
+        def provider(args,**kwargs):
+            schemas.append(json.loads((Path(kwargs['env']['TMPDIR']).parent/'schema.json').read_text()))
+            report={**result(required),'verification_cases':[],'summary':'Verified','outcomes':[],'checks':[]}
+            return SimpleNamespace(returncode=0,events=[{'type':'result','subtype':'success','structured_output':report}])
+        batch['settings']['fix']=dict(provider='claude',model='opus',effort='high')
+        with patch('pr_review.owner_providers.run',side_effect=provider):
+            REAL_INVOKE(self.fixture.owner,state,batch,'fix',{'feedback':[],'verification_cases':required})
+        combined=schemas[-1]['properties']
+        self.assertEqual(0,combined['verification_cases']['maxItems'])
+        self.assertEqual([c['id'] for c in required],combined['case_results']['items']['properties']['id']['enum'])
+        self.assertEqual((len(required),len(required)),
+                         (combined['case_results']['minItems'],combined['case_results']['maxItems']))
+        task=owner_providers.output_schema('fix',[])['properties']
+        self.assertEqual(contracts.MAX_CASES,task['verification_cases']['maxItems'])
+        self.assertEqual({'type':'string'},task['case_results']['items']['properties']['id'])
+        self.assertNotIn('maxItems',task['case_results'])
+
     def test_interrupted_repair_retains_cases_and_cannot_reset_allowance(self):
         original=self.provider.side_effect
         repair_calls=[]

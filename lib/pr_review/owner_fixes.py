@@ -251,6 +251,52 @@ def recover_completed_repair(batch, snapshot, last):
     emit('progress', message=f"Owner task {task['id']}: recovered completed repair; verifying all saved cases.")
 
 
+COMBINED_CONTRACT_ERRORS = (
+    'Case evidence must cover each required case exactly once.',
+    'Integration repair must preserve completed task contracts.',
+    'Integration repair must preserve the completed task contracts; explicitly replan new requirements.',
+    'Combined repair must retain its verification contract.')
+
+
+def recover_combined_repair(batch, snapshot, last):
+    """Keep a completed combined repair whose only contract defect was proposing new cases.
+
+    Combined repairs never extend the completed task contracts. Ignoring the
+    proposals leaves the retained cases, which final review verifies anyway."""
+    if (not batch.get('combined_repair_pending') or batch.get('error') not in COMBINED_CONTRACT_ERRORS
+            or any(t['status'] not in ('complete', 'skipped') for t in batch['tasks'])
+            or last.get('role') != 'fix' or last.get('status') != 'complete'
+            or last.get('after') != batch['checkpoint'] or not last['after'].get('ref')
+            or last.get('git_admin_before') != batch.get('git_admin')
+            or snapshot['tree'] != batch['checkpoint']['tree']
+            or last.get('before', {}).get('tree') != batch.get('review_tree')
+            or not isinstance(last.get('result'), dict)):
+        return
+    keys = list(dict.fromkeys(k for t in batch['tasks'] if t['status'] == 'complete' for k in t['items']))
+    required = owner_contracts.final_cases(batch)
+    try:
+        report = validate_result(copy.deepcopy(last['result']), keys)
+        proposed = {c['id'] for c in report.get('verification_cases') or []}
+        if not proposed or proposed & {c['id'] for c in required}:
+            return  # Rewriting a retained case is a requirement change, not extra evidence.
+        report['case_results'] = [r for r in report.get('case_results') or []
+                                  if not (isinstance(r, dict) and r.get('id') in proposed)]
+        report['verification_cases'] = []
+        owner_contracts.bind(report, required, snapshot['tree'])
+    except (ApiError, KeyError, TypeError):
+        return
+    if not successful(report):
+        return
+    batch.pop('combined_repair_pending', None)
+    last['ignored_case_proposals'] = sorted(proposed)
+    message = ('Recovered the completed combined repair. Its proposed verification cases (' + ', '.join(sorted(proposed))
+               + ') were ignored; combined repairs keep the completed task contracts.')
+    recorded = session_trace.decision('repair_recovered', sources=[batch.get('trace_candidate')],
+                                      summary=message, key=last['after']['ref'])
+    batch['trace_candidate'] = recorded or batch.get('trace_candidate')
+    emit('progress', message=message)
+
+
 def disputed_expectation(report):
     needs_decision = report.get('complete') is False or any(o['status'] == 'clarify' for o in report.get('outcomes', []))
     return needs_decision and any(r['status'] == 'failed' for r in report.get('case_results', []))
@@ -1291,6 +1337,8 @@ def _execute(session, state, request):
                     last = batch['attempts'][-1] if batch['attempts'] else {}
                     if not orphaned and not controls and not batch.get('integrity_failure'):
                         recover_completed_repair(batch, snapshot, last)
+                        if not request.get('adopt'):
+                            recover_combined_repair(batch, snapshot, last)
                     interrupted = {t['id'] for t in batch['tasks'] if t['status'] in ('fixing', 'repairing')}
                     if (last.get('role') == 'fix' and last.get('status') in ('failed', 'interrupted') and not last.get('adopted_at')
                             and batch['tasks'] and all(t['status'] in ('complete', 'skipped') for t in batch['tasks'])):

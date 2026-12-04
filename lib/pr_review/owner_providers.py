@@ -69,6 +69,16 @@ def output_schema(role, keys, *, recovery=None):
     return schema
 
 
+def retain_cases(schema, required):
+    """A combined repair reports evidence for each retained case once and proposes none."""
+    properties = schema['properties']
+    properties['verification_cases'] = {**properties['verification_cases'], 'maxItems': 0}
+    results = properties['case_results']
+    results.update(minItems=len(required), maxItems=len(required))
+    if required:
+        results['items']['properties']['id'] = {'type': 'string', 'enum': [c['id'] for c in required]}
+
+
 def add_control_results(schema, dispute):
     if dispute:
         verdict = obj({'status': CASE_RESULTS['items']['properties']['status'], 'evidence': TEXT})
@@ -319,6 +329,8 @@ def _invoke(session, state, batch, role, context, failed_resume=None):
     keys = [item["key"] for item in context.get("feedback", [])]
     recovery = context.get('automatic_recovery', {})
     shape = output_schema(role, keys, recovery=recovery)
+    if role == 'fix' and 'task' not in context:
+        retain_cases(shape, context.get('verification_cases', []))
     scoped = role == 'review' and 'repair_scope' in context
     direct_fix_location = scoped and context.get('request_fix_location', False)
     if scoped:

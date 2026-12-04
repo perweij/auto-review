@@ -985,7 +985,9 @@ changes after that initial baseline return the exact diff and a token for explic
 Skipping an unrelated task cannot authorize replay of an interrupted fixer.
 Adopting partial work preserves the initial fix step for tasks that have not yet
 started. A failed combined repair also requires explicit adoption before review
-can continue. If selected feedback was deleted, skip its affected task, then replan
+can continue, unless its only problem was proposing new verification cases. A
+plain resume then ignores those proposals, keeps the repair and continues with
+final review. If selected feedback was deleted, skip its affected task, then replan
 the remaining work; skipped tasks stay in history. A failed authentication probe
 does not discard an otherwise unchanged, verified fix.
 

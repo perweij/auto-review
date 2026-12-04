@@ -553,7 +553,11 @@ recorded sequence. Unstaging code is a human operation. Integrity
 failures persist across retries until explicit adoption; records are retained.
 Skips must cover every interrupted task unless changes are adopted. A failed
 combined repair (`combined_repair_pending`) requires adoption, because no single
-task owns its partial changes. Adoption rechecks started work and preserves queued
+task owns its partial changes. The exception is a completed combined repair whose
+only contract defect was proposing new verification cases: a plain resume ignores
+the proposals, records their IDs in the attempt's `ignored_case_proposals`, and
+continues if the remaining evidence covers every retained case and reports success.
+A proposal that reuses a retained ID still requires adoption. Adoption rechecks started work and preserves queued
 tasks' initial fixer stage. A `clarify` outcome requires an answer before further
 repairs. In automatic completion mode, the planner can cite an existing requirement
 that answers the question. Otherwise the task records the decision needed. A batch
@@ -1156,7 +1160,8 @@ The backend binds validated evidence to `case_contract` (case-definition digest)
 and `case_tree` (actual source checkpoint). Changed cases or checkpoints cannot
 reuse that verification for commits, completion, or publication. Final review uses
 `task-id/case-id` IDs across completed tasks and checks the final combined tree.
-Integration repairs preserve these contracts. Legacy reports without cases remain
+Integration repairs preserve these contracts: their output schema allows no
+proposed cases and exactly one result for each retained ID. Legacy reports without cases remain
 readable; an active legacy task may acquire cases without changing its repair
 allowance. `case_contract_version: 1` identifies tasks with established case evidence.
 
