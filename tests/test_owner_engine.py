@@ -18,6 +18,15 @@ from pr_review import owner_commit, owner_contracts, owner_git, owner_providers,
 from pr_review.common import ApiError
 
 
+INTEGRATION_PATCH = """diff --git a/integration.txt b/integration.txt
+new file mode 100644
+--- /dev/null
++++ b/integration.txt
+@@ -0,0 +1 @@
++integration repair
+"""
+
+
 class OwnerEngineTest(ScriptedProviders, unittest.TestCase):
     workspace_name = 'owner-final'
 
@@ -122,7 +131,18 @@ class OwnerEngineTest(ScriptedProviders, unittest.TestCase):
             impact=regression['evidence'], reproducer='Compare record IDs read from flat and chunked exports.')]
         self.result_file.write_text(json.dumps(value))
         invoke = owner_providers.invoke
+        supervisors = []
         def model(session, state, batch, role, context):
+            if role == 'supervisor':
+                # A pinned regression is checked before the first combined repair.
+                supervisors.append(context)
+                covers, citation = next(iter(context['input']['regression_citations'].items()))
+                return dict(action='experiment', hypothesis='Chunked exports lose the integration step.',
+                            focus='Restore the established record order across chunk boundaries.', patch=INTEGRATION_PATCH,
+                            probes=[dict(name='chunked record order', covers=[covers], reference=citation['reference'],
+                                         quote=citation['quotes'][0], predicts_pass=False, argv=['python3', '-B', '-'],
+                                         stdin="from pathlib import Path\n"
+                                               "raise SystemExit(0 if Path('integration.txt').is_file() else 1)\n")])
             result = invoke(session, state, batch, role, context)
             if role == 'fix' and context.get('scope'):
                 self.verdict()
@@ -137,6 +157,8 @@ class OwnerEngineTest(ScriptedProviders, unittest.TestCase):
         self.assertEqual('ready', batch['status'])
         self.assertEqual(1, batch['repairs'])
         self.assertIn('Chunk boundaries', self.repairs[-1]['blocking'][0])
+        self.assertEqual(1, len(supervisors))
+        self.assertEqual('verified', batch['supervision']['phase'])
 
     def test_retry_after_interrupted_answer_preserves_the_decision(self):
         batch = self.release_question()
