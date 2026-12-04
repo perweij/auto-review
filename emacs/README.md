@@ -169,12 +169,13 @@ reply workflow because they already have GitHub destinations.
 Publication receipt markers are hidden from feedback text. A review containing
 only a marker remains in history and is not counted as a fixable comment.
 
-If a fix stops before any model work because its model or effort is unsupported,
-choose valid settings with `R` and save with `S`, then select the paused fix and press
-`r`. The same batch resumes with the corrected settings. Once model work has
-started, resume requires the batch's original settings, shown under
-**Verification and task details**. `T` trusts inspected repository agent
-configuration changes; it does not change model settings.
+To change provider, model or effort for a stopped fix, choose settings with `R`
+and save with `S`, then select the paused fix and press `r`. The same batch resumes
+with the new settings for its unfinished work; completed work keeps its original
+model attribution. Until then, **Verification and task details** show the batch's
+saved settings and note that resume uses the current session settings. A verified
+fix keeps its settings. `T` trusts inspected repository agent configuration
+changes; it does not change model settings.
 
 An unused paused batch moves to History as **Superseded** when newer verified
 fixes cover all of its unchanged feedback. It no longer offers resume, and its
@@ -282,7 +283,7 @@ in the settings screen), and the **Final review** reviewer slots and synthesis o
 review engine. The header shows the effective configuration, so a saved session without
 `final_review` displays the single reviewer that will actually run (its task-check
 choice, which is also its synthesis). A fix's **Verification and task details** show that
-batch's frozen settings the same way.
+batch's saved settings the same way.
 
 `R` opens one settings screen. The role prefixes are `f` (implementation), `r`
 (task check), `1`/`2` (final reviewers), and `s` (final synthesis); follow a prefix
@@ -294,9 +295,10 @@ action starts inference. Metadata failures and unsupported values remain visible
 A legacy session keeps its implicit final review when only implementation or
 task checks are edited. Editing a final-review control makes those settings
 explicit. Synthesis never automatically follows changes to explicit reviewers.
-Started interactive batches retain frozen settings. `b` copies the selected
-batch's original settings into the draft (or the sole unfinished batch when
-none is selected); it does not save or resume. A save failure retains edits.
+The batch row says whether the draft matches the selected batch, changes only
+recovery settings, or changes the choices its resume will use (a verified batch
+keeps its settings). `b` reverts the draft to the selected batch's saved settings
+(or the sole unfinished batch's when none is selected); it does not save or resume. A save failure retains edits.
 If settings changed elsewhere while the screen was open, saving refuses to
 overwrite them: reopen the screen and reapply the intended changes.
 

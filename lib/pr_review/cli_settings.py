@@ -2,7 +2,7 @@
 
 Only terminal adapters opt in. Saved names are provenance; execution choices and
 stopped issue transitions compare normalized roles. Interactive task batches
-retain their frozen-settings rules.
+apply saved Owner settings on resume (owner_fixes.apply_settings).
 """
 import argparse
 import copy

@@ -767,11 +767,28 @@ processing provider and are thereafter independent. A saved session or settings
 file without `final_review` stays valid and single-reviewer: its `review` choice is
 both the only slot and the synthesis. That effective configuration is computed when
 needed, shown in the Owner view as `effective_settings` (for the session and for each
-batch's frozen settings) and never written back. Fix operations that run providers
+batch's saved settings) and never written back. Fix operations that run providers
 validate fresh model metadata for every role, slot and synthesis choice, check the
 Codex review capability, and perform live
 authentication probes; commit-only recovery needs no provider access. Opening or
 editing settings does not invoke inference.
+
+To change provider, model or effort for a stopped fix, save new settings and resume
+the same batch:
+
+```sh
+pr-review owner 123 settings --settings-file /tmp/owner-settings.json
+pr-review owner 123 resume --batch BATCH_ID
+```
+
+The resumed batch uses the new choices for its unfinished work and reports each
+changed role. Completed attempts, task checks and final-review stages keep their
+original model attribution. A changed `fix` choice starts a fresh fixer
+conversation; final-review stages whose choices changed run again for the current
+candidate. A resume that stops at a pending release question or a saved recovery
+stop applies the change at the next model call without answering or resetting
+either. A verified batch keeps the settings it was verified with; new settings
+apply to new batches, or to a verified batch reopened with adopt or replan.
 
 Large Owner prompts store the complete task context in each attempt’s `context/`
 directory and pass an index to the provider. Feedback, accumulated diffs, and
@@ -1373,7 +1390,8 @@ the saved request; a different explicit selection updates that request automatic
 Saved repair or adjudication decisions must be resolved through their normal recovery
 actions first. Completed work, including verification requiring no changes, retains
 its original evidence. Ordinary settings changes require no rerun flag. Interactive Owner's
-non-issue task batches retain their frozen-settings rules.
+non-issue task batches also apply changed settings on resume; see
+[Provider settings and verification](#provider-settings-and-verification).
 
 Runtime and quota limits accept `none` on the CLI to disable them, equivalent to
 JSON null. Changing or disabling limits preserves the approved plan and cumulative
@@ -1725,8 +1743,9 @@ reviewers, and final synthesis. Select values from installed provider metadata;
 `S` saves the whole draft and `q` cancels. Opening or saving never runs inference.
 Final synthesis has its own testing policy; task checks remain focused.
 Legacy implicit final-review choices remain implicit unless a final-review
-control is edited. Started interactive batches retain their original settings;
-`b` copies selected saved batch settings into the draft for restoration. Concurrent
+control is edited. A stopped batch uses saved settings for its unfinished work when
+it resumes; a verified batch keeps its own. `b` reverts the draft to the selected
+batch's saved settings. Concurrent
 settings edits cause a clear save rejection rather than silently overwriting them.
 See the Emacs reference for selection keys and metadata recovery.
 

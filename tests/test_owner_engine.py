@@ -389,16 +389,95 @@ class OwnerEngineTest(ScriptedProviders, unittest.TestCase):
         self.assertEqual('ready', batch['status'])
         self.assertEqual(1, self.counts()['synthesis'])
 
-    # ---- frozen settings, markers and orphaned stages -----------------------------------------------------------
-    def test_final_review_settings_are_frozen_once_model_work_has_started(self):
+    # ---- settings changes, markers and orphaned stages ----------------------------------------------------------
+    def change_settings(self, change):
+        changed = copy.deepcopy(self.session.load()['settings'])
+        change(changed)
+        self.base.request('owner-mutate', operation='settings', settings=changed)
+        return changed
+
+    def test_a_changed_synthesis_choice_reruns_only_synthesis_for_a_started_batch(self):
+        # An independent reviewer (unlike the single-reviewer direct path, where the
+        # synthesis choice is also the reviewer and changing it adds a reviewer stage).
+        self.use(final_review={'reviewer_slots': [{'id': 'reviewer-1', **self.SYNTHESIS, 'effort': 'medium'}],
+                               'synthesis': dict(self.SYNTHESIS), 'synthesis_tests': 'focused'})
         self.verdict('changes_requested', findings=[finding('F1', blocking=True, source='new')])
         batch = self.f.start(verify_only=True)['batches'][-1]
-        changed = copy.deepcopy(self.session.load()['settings'])
-        changed['final_review']['synthesis']['model'] = 'another-model'
-        self.base.request('owner-mutate', operation='settings', settings=changed)
-        with self.assertRaises(ApiError) as caught:
-            self.f.start(batch=batch['id'], verify_only=False)
+        self.assertEqual('paused', batch['status'])
+        self.sync()
+        changed = self.change_settings(lambda s: s['final_review']['synthesis'].update(model='another-model'))
+        self.assertTrue(self.base.request('owner-read')['batches'][-1]['settings_pending'])
+        self.verdict()
+        self.assertEqual({'synthesis'}, self.reran(lambda: self.base.request('owner-fix', batch=batch['id'])))
+        resumed = self.sync()
+        self.assertEqual('ready', resumed['status'])
+        self.assertEqual(changed['final_review'], resumed['settings']['final_review'])
+        self.assertEqual(1, len(resumed['settings_transitions']))
+        reviews = [a for a in resumed['attempts'] if a['role'] == 'final_review']
+        self.assertEqual(self.SYNTHESIS, reviews[0]['choice']['synthesis'])       # completed work keeps its attribution
+        self.assertEqual('another-model', reviews[-1]['choice']['synthesis']['model'])
+        self.assertIn('--model=another-model', self.commands()[-1]['argv'])
+
+    def test_a_changed_reviewer_slot_reruns_that_slot_and_synthesis_and_keeps_its_peer(self):
+        self.use(final_review={'reviewer_slots': [{'id': slot, **self.SYNTHESIS} for slot in ('reviewer-1', 'reviewer-2')],
+                               'synthesis': dict(self.SYNTHESIS), 'synthesis_tests': 'focused'})
+        self.verdict('changes_requested', findings=[finding('F1', blocking=True, source='new')])
+        batch = self.f.start(verify_only=True)['batches'][-1]
+        self.sync()
+        self.change_settings(lambda s: s['final_review']['reviewer_slots'][1].update(model='another-model'))
+        self.verdict()
+        self.assertEqual({'reviewer-2', 'synthesis'}, self.reran(lambda: self.base.request('owner-fix', batch=batch['id'])))
+        self.assertEqual('ready', self.sync()['status'])
+        self.assertTrue(list((self.workspace() / 'restart-history').glob('slots-*')))   # replaced evidence is archived
+
+    def test_changed_settings_neither_answer_nor_rerun_a_pending_release_question(self):
+        batch = self.release_question()
+        question = batch['release_question']
+        runs = self.synthesis_runs()
+        self.change_settings(lambda s: s['final_review']['synthesis'].update(model='another-model'))
+        resumed = self.base.request('owner-fix', batch=batch['id'])['batches'][-1]
+        self.assertEqual(question, resumed['release_question'])
+        self.assertEqual(runs, self.synthesis_runs())
+        saved = self.sync()
+        self.assertEqual(batch['settings'], saved['settings'])   # applied when model work next runs
+        self.assertNotIn('settings_transitions', saved)
+        self.assertNotIn('release_answers', saved)
+        self.assertTrue(self.base.request('owner-read')['batches'][-1]['settings_pending'])
+
+    def test_a_verified_batch_commits_with_its_saved_settings_after_a_change(self):
+        batch = self.f.start()['batches'][-1]
+        self.assertEqual('ready', batch['status'])
+        self.sync()
+        counts = self.counts()
+        self.change_settings(lambda s: s['final_review']['synthesis'].update(model='another-model'))
+        with self.assertRaisesRegex(ApiError, 'already verified') as caught:
+            self.base.request('owner-fix', batch=batch['id'])
         self.assertEqual('settings_changed', caught.exception.code)
+        self.assertEqual('ready', self.sync()['status'])
+        committed = self.base.request('owner-fix', batch=batch['id'], auto_commit=True)['batches'][-1]
+        self.assertEqual('complete', committed['commit_execution']['status'])
+        self.assertEqual(batch['settings'], committed['settings'])
+        self.assertNotIn('settings_transitions', committed)
+        self.assertEqual(counts, self.counts())
+
+    def test_an_implicit_final_review_generation_follows_its_task_check_choice(self):
+        from pr_review import acceptance
+        self.f.start(auto_commit=True)
+        state = self.session.load()
+        explicit = copy.deepcopy(state['batches'][-1])
+        generation = lambda batch: acceptance.OwnerAdapter(self.session, state, batch, self.keys, {}).generation
+        legacy = copy.deepcopy(explicit)
+        legacy['settings'].pop('final_review')
+        legacy['settings']['review'] = dict(self.SYNTHESIS)          # derives the same single-reviewer configuration
+        self.assertEqual(generation(explicit), generation(legacy))
+        saved = generation(legacy)
+        legacy['settings']['review']['model'] = 'another-model'
+        self.assertNotEqual(saved, generation(legacy))
+        # A same-tree rejection recorded under the earlier configuration must now be answered.
+        legacy['final_review_rounds'] = [dict(round=1, tree=legacy['checkpoint']['tree'], assessment='changes_requested',
+                                              findings=[], requirements=[], generation=saved)]
+        prior = acceptance.OwnerAdapter(self.session, state, legacy, self.keys, {}).prior
+        self.assertEqual(legacy['final_review_rounds'], prior)
 
     def test_a_started_batch_keeps_the_final_review_settings_it_started_with(self):
         self.f.start(verify_only=True)

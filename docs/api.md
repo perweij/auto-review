@@ -446,7 +446,7 @@ metadata before execution. Metadata selection uses the existing `models` command
 and single-reviewer: its `review` choice is both the only slot (`reviewer-1`) and the
 synthesis. The Owner view adds `effective_settings`, the configuration that will
 actually run (the saved value with `final_review` derived when absent), for the session
-and for every batch's frozen `settings`. It is computed for display and never
+and for every batch's saved `settings`. It is computed for display and never
 persisted. `settings`
 mutations keep `final_review` when supplied and never add it.
 
@@ -455,9 +455,26 @@ Omitting it inherits the task check choice. The derived choice in `effective_set
 carries `inherited: true`, so saving an effective view preserves inheritance. A positive integer `recovery_limit_seconds`
 sets a batch elapsed-time limit for investigations and replays, including setup.
 These two settings can change between invocations. Each dispatched turn retains
-its actual model choice. For the other roles, once model work exists resume
-requires the saved batch settings. A batch that stopped before recording any
-model attempts, plans or tasks can adopt new choices.
+its actual model choice; a saved turn that no model has received uses the current
+choice.
+
+The other roles also follow the session when a stopped batch resumes. Before its
+next model call, a paused or interrupted batch replaces its saved `settings` with
+the current ones and, once model work exists, appends `{id, at, before, after,
+checkpoint}` to `settings_transitions`. Completed attempts, task checks,
+final-review stages and traces keep their recorded choices. A changed `fix` choice
+starts a fresh fixer conversation. Final-review stages whose slot or synthesis
+choice changed run again for the current candidate; unchanged stages are reused.
+A resume that returns without model work (a pending release question or a saved
+recovery stop) leaves the saved settings and applies the change at the next model
+call; a settings change neither answers a release question nor resets recovery
+budgets. A verified (`ready`) batch keeps its settings: resuming it with changed
+choices raises `settings_changed` without mutation unless `adopt`, `replan` or
+`skip` reopens it, and `auto_commit` still commits it. A batch with a saved commit
+transaction also refuses changed choices. Owner views add `settings_pending: true`
+to a batch that a resume would change: not `ready`, superseded or committing, with
+effective choices (excluding `recovery` and `recovery_limit_seconds`) that differ
+from the session's.
 
 Owner views derive `superseded_by: [BATCH_ID,…]` for unused paused/interrupted
 batches whose unchanged feedback is entirely covered by newer verified work.
@@ -527,8 +544,8 @@ Completed and skipped tasks are preserved. Changed feedback requires explicit
 replanning. The generated Owner execution report includes the observed recovery
 decisions and their dependencies. Probe receipts record commands, exit status
 and the exact candidate. Reused evidence consumes no additional model tokens.
-Resume keeps the original baseline and, once model work starts, the implementation and
-review settings. The recovery override and time limit can change for future work.
+Resume keeps the original baseline. Changed provider settings apply to unfinished
+work as described for `settings_transitions` above.
 When editing an effective settings view, keep `recovery.inherited: true` to follow the
 task-check model, or remove that marker to save an explicit recovery choice. Changed HEAD requires
 reconciliation and a new batch. Commit-only recovery instead recognizes its own
@@ -979,7 +996,9 @@ refused for completed execution, including no-change verification. Changed speci
 work or adopted candidate automatically supersedes the pending regeneration and
 uses normal verification. A completed assessment is not
 regenerated merely by selecting a different model for future planning calls.
-Interactive Owner task batches retain their original frozen-settings behavior.
+Interactive Owner task batches also apply changed settings on resume, but re-run
+changed final-review stages and start a fresh fixer conversation when `fix` changes
+(see `owner-mutate` `settings`).
 
 After verification the coordinator commits, pushes, and marks the PR
 ready; it does not invoke the PR-review pipeline for a PR. Legacy `review_session`
@@ -1194,7 +1213,8 @@ the same complete settings object as `settings`. Under the existing execution
 lock, a mismatch with current settings raises `settings_changed` without mutation.
 The existing revision check also applies. Callers omitting the precondition keep
 existing behavior. The Emacs settings screen supplies its opening snapshot;
-failed saves preserve its local draft. This does not alter frozen batch settings.
+failed saves preserve its local draft. Saving does not change a batch's saved
+settings; a stopped batch applies them when it resumes.
 
 ### GitLab.com pilot
 

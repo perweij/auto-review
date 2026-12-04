@@ -245,7 +245,8 @@ continuation context; same-provider changes continue the existing session.
 Runtime and quota consumption remain cumulative. Source, requirements, trust and
 evidence checks still apply. Use `--rerun-review` or `--rerun-planning` when you
 explicitly want to regenerate eligible completed stages. Interactive Owner's
-non-issue task batches retain their frozen-settings rules.
+non-issue task batches also apply changed settings when resumed: `pr-review owner N
+settings --settings-file F`, then `pr-review owner N resume --batch BATCH_ID`.
 
 ## Output and publication
 

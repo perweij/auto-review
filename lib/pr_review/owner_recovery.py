@@ -546,6 +546,9 @@ def investigate(session, state, batch, target, data, tree, budget):
     if turn and turn.get('dispatched') and not turn.get('proposal_hash'):
         turn.update(status='interrupted', outcome='Supervisor call interrupted before a proposal was saved.')
         turn = None
+    if turn and not turn.get('dispatched') and not turn.get('proposal_hash'):
+        # No model has seen this turn yet; it uses the current supervisor choice.
+        turn['choice'] = copy.deepcopy(choice)
     if turn is None:
         turn = dict(id=uuid.uuid4().hex, tree=tree, intent=intent, choice=copy.deepcopy(choice), status='pending')
         previous = replayable_repair(batch, target)

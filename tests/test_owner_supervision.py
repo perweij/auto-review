@@ -249,6 +249,24 @@ class SupervisionTest(unittest.TestCase):
         self.assertEqual(['interrupted', 'completed', 'completed'], [turn['status'] for turn in ep['turns']])
         self.assertEqual(2, ep['inconclusive'])
 
+    def test_an_undispatched_supervisor_turn_uses_the_current_choice(self):
+        real, seeded = owner_recovery.investigate, []
+
+        def investigate(session, state, batch, target, data, tree, budget):
+            ep = target['supervision']
+            if not seeded:      # saved before a crash, never sent to a model
+                seeded.append(dict(id='seeded', tree=tree, intent=owner_recovery.investigation_intent(ep, tree),
+                                   choice=dict(provider='codex', model='old-model', effort='low'), status='pending'))
+                ep['turns'].append(seeded[0])
+            return real(session, state, batch, target, data, tree, budget)
+        with patch('pr_review.owner_recovery.investigate', side_effect=investigate):
+            batch = self.drive()
+        self.assertEqual('ready', batch['status'])
+        current = batch['settings']['review']          # the inherited supervisor choice
+        self.assertEqual(current, self.supervisors[0]['choice'])
+        turn = next(t for t in batch['tasks'][0]['supervision']['turns'] if t['id'] == 'seeded')
+        self.assertEqual((current, True), (turn['choice'], turn['dispatched']))
+
     def test_individual_recovery_gate_and_report(self):
         batch = self.drive()
         self.assertEqual('ready', batch['status'])
@@ -361,6 +379,21 @@ class SupervisionTest(unittest.TestCase):
             paid.assert_not_called()
             auth.assert_not_called()
         self.assertEqual(batch['recovery_stop'], resumed['recovery_stop'])
+
+    def test_changed_settings_return_a_saved_recovery_stop_without_resetting_it(self):
+        batch = self.drive(answer=lambda: proposal(''))
+        ep = batch['tasks'][0]['supervision']
+        settings = self.f.change_settings(lambda s: s['fix'].update(model='different'))
+        with patch('pr_review.owner_providers.invoke') as paid, patch('pr_review.owner_providers.preflight') as auth:
+            resumed = self.f.request('owner-fix', batch=batch['id'])['batches'][-1]
+            paid.assert_not_called()
+            auth.assert_not_called()
+        self.assertEqual(batch['recovery_stop'], resumed['recovery_stop'])
+        saved = OwnerSession({'session': self.f.path}).load()['batches'][-1]
+        self.assertEqual(ep, saved['tasks'][0]['supervision'])           # turns, receipts and budgets are unchanged
+        self.assertEqual(batch['settings'], saved['settings'])           # applied when model work next runs
+        self.assertNotIn('settings_transitions', saved)
+        self.assertNotEqual(settings, saved['settings'])
 
     def test_fixer_must_produce_the_demonstrated_change_before_review(self):
         batch = self.drive(implement=False)

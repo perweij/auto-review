@@ -79,7 +79,7 @@
   (magit-auto-review-refresh-choices))
 
 (defun magit-auto-review-owner-settings-copy-batch ()
-  "Copy saved batch settings into the draft, without saving or resuming."
+  "Revert the draft to the batch's saved settings, without saving or resuming."
   (interactive)
   (unless magit-auto-review-owner-settings--batch
     (user-error "Select a batch in Owner before opening settings"))
@@ -119,13 +119,15 @@
         (transient--pre-exit))
     (magit-auto-review--setup-exited)))
 
-(defun magit-auto-review-owner-settings--batch-hint (draft saved)
-  "Describe how DRAFT affects resuming the batch with SAVED settings."
-  (let ((recovery-setting (lambda (entry) (memq (car entry) '(recovery recovery_limit_seconds)))))
+(defun magit-auto-review-owner-settings--batch-hint (draft batch)
+  "Describe how DRAFT affects resuming BATCH, which has its own saved settings."
+  (let ((saved (alist-get 'settings batch))
+        (recovery-setting (lambda (entry) (memq (car entry) '(recovery recovery_limit_seconds)))))
     (cond ((equal draft saved) "matches saved settings")
           ((equal (cl-remove-if recovery-setting draft) (cl-remove-if recovery-setting saved))
            "recovery settings can change on resume")
-          (t "differs; restore saved settings before interactive resume"))))
+          ((equal (alist-get 'status batch) "ready") "verified; changes apply to new batches")
+          (t "differs; resume uses these settings for unfinished work"))))
 
 (defun magit-auto-review-owner-settings--children (_)
   "Build all role controls using the shared selector."
@@ -154,7 +156,7 @@
     (when magit-auto-review-owner-settings--batch
       (push (format "Batch %s: %s" (alist-get 'id magit-auto-review-owner-settings--batch)
                     (magit-auto-review-owner-settings--batch-hint
-                     magit-auto-review-owner-settings--draft (alist-get 'settings magit-auto-review-owner-settings--batch))) rows))
+                     magit-auto-review-owner-settings--draft magit-auto-review-owner-settings--batch)) rows))
     (transient-parse-suffixes 'magit-auto-review-owner-settings-menu (nreverse rows))))
 
 (defun magit-auto-review-owner-settings--discard ()
@@ -194,7 +196,7 @@
     (transient-setup 'magit-auto-review-owner-settings-menu)))
 
 (transient-define-prefix magit-auto-review-owner-settings-menu ()
-  "Edit session settings; started batches retain their saved settings."
+  "Edit session settings; resuming a stopped batch uses them for its unfinished work."
   :refresh-suffixes t
   [:class transient-column :setup-children magit-auto-review-owner-settings--children]
   ["Changes are local until Save"
@@ -218,7 +220,7 @@
    ("x" "Add/remove reviewer 2" magit-auto-review-owner-settings-toggle :transient t)
    ("t" (lambda () (format "Synthesis tests: %s" (alist-get 'synthesis_tests (magit-auto-review-owner-settings--final))))
     (lambda () (interactive) (magit-auto-review--choice-open 'tests_policy)) :transient t)
-   ("b" "Use saved batch settings" magit-auto-review-owner-settings-copy-batch :transient t)
+   ("b" "Revert to saved batch settings" magit-auto-review-owner-settings-copy-batch :transient t)
    ("g" "Refresh model choices" magit-auto-review-refresh-choices :transient t)
    ("S" "Save" magit-auto-review-owner-settings-save :transient t)
    ("q" "Cancel" transient-quit-one)])

@@ -831,24 +831,169 @@ class OwnerTest(unittest.TestCase):
         self.assertEqual(caught.exception.code, "stale_source")
         self.assertEqual([r for r, _ in self.calls], ["plan"])
 
-    def test_started_planning_keeps_saved_provider_settings(self):
+    def started_batch(self):
+        """A batch paused after model work: its planner failed once."""
         def failed_plan(session, state, batch, role, context):
-            batch["attempts"].append({"role": role, "status": "failed"})
+            batch["attempts"].append({"role": role, "status": "failed", "choice": copy.deepcopy(batch["settings"]["fix"])})
             session.save(state)
             raise ApiError("model_failed", "Planner failed")
         with patch("pr_review.owner_providers.invoke", side_effect=failed_plan), self.assertRaises(ApiError):
             self.fix()
-        batch = self.request("owner-read")["batches"][-1]
-        settings = copy.deepcopy(self.view["settings"])
-        settings["fix"]["model"] = "different"
+        return self.request("owner-read")["batches"][-1]
+
+    def change_settings(self, change):
+        settings = copy.deepcopy(self.request("owner-read")["settings"])
+        change(settings)
         self.request("owner-mutate", operation="settings", settings=settings)
-        with patch("pr_review.owner_providers.invoke") as invoke, self.assertRaises(ApiError) as caught:
+        return settings
+
+    def recording_model(self, used):
+        def model(session, state, batch, role, context):
+            used.append((role, copy.deepcopy(batch["settings"]["review" if role == "review" else "fix"])))
+            return self.model(session, state, batch, role, context)
+        return model
+
+    def test_started_batch_resumes_with_changed_provider_settings(self):
+        batch = self.started_batch()
+        settings = self.change_settings(lambda s: s["fix"].update(provider="codex", model="different", effort="medium"))
+        self.assertTrue(self.request("owner-read")["batches"][-1]["settings_pending"])
+        used = []
+        with patch("pr_review.owner_providers.invoke", side_effect=self.recording_model(used)), \
+                patch("pr_review.owner_fixes.emit") as emit:
+            resumed = self.request("owner-fix", batch=batch["id"])["batches"][-1]
+        self.assertEqual("ready", resumed["status"])
+        self.assertEqual(("plan", settings["fix"]), used[0])
+        self.assertEqual(settings, resumed["settings"])
+        self.assertEqual(batch["settings"]["fix"], resumed["attempts"][0]["choice"])   # completed work keeps its attribution
+        [transition] = resumed["settings_transitions"]
+        self.assertEqual((batch["settings"], settings), (transition["before"], transition["after"]))
+        self.assertNotIn("settings_pending", resumed)
+        messages = [c.kwargs.get("message", "") for c in emit.call_args_list]
+        self.assertTrue(any("Using current settings" in m and "different (medium)" in m
+                            and "fresh fixer conversation" in m for m in messages), messages)
+
+    def test_a_changed_task_check_choice_is_used_for_the_next_check(self):
+        def failing_check(session, state, batch, role, context):
+            if role == "review":
+                raise ApiError("model_failed", "Checker failed")
+            return self.model(session, state, batch, role, context)
+        with patch("pr_review.owner_providers.invoke", side_effect=failing_check), self.assertRaises(ApiError):
+            self.fix()
+        batch = self.request("owner-read")["batches"][-1]
+        settings = self.change_settings(lambda s: s["review"].update(model="another-review-model"))
+        used = []
+        with patch("pr_review.owner_providers.invoke", side_effect=self.recording_model(used)):
+            resumed = self.request("owner-fix", batch=batch["id"])["batches"][-1]
+        self.assertEqual("ready", resumed["status"])
+        self.assertIn(("review", settings["review"]), used)
+        recovery = dict(resumed["effective_settings"]["recovery"])
+        self.assertTrue(recovery.pop("inherited"))
+        self.assertEqual(settings["review"], recovery)              # an inherited supervisor follows task checks
+
+    def test_verified_batch_keeps_its_settings_and_status_when_settings_change(self):
+        from pr_review.owner_reports import root
+        batch = self.fix()["batches"][-1]
+        self.assertEqual("ready", batch["status"])
+        session = OwnerSession({"session": self.path})
+        before = session.load()["batches"][-1]
+        trace = root(session, before) / "execution-trace.json"
+        trace_before = trace.read_text() if trace.exists() else None
+        worktree = self.view["worktree"]
+        status = self.git("status", "--porcelain", cwd=worktree)
+        self.change_settings(lambda s: s["review"].update(model="another-review-model"))
+        self.assertNotIn("settings_pending", self.request("owner-read")["batches"][-1])
+        self.calls.clear()
+        with self.assertRaisesRegex(ApiError, "already verified") as caught:
             self.request("owner-fix", batch=batch["id"])
-        self.assertEqual(caught.exception.code, "settings_changed")
-        invoke.assert_not_called()
-        self.assertEqual(self.request("owner-read")["batches"][-1]["settings"], batch["settings"])
-        self.request("owner-mutate", operation="settings", settings=batch["settings"])
-        self.assertEqual(self.request("owner-fix", batch=batch["id"])["batches"][-1]["status"], "ready")
+        self.assertEqual("settings_changed", caught.exception.code)
+        self.assertEqual([], self.calls)
+        self.assertEqual(before, session.load()["batches"][-1])
+        self.assertEqual(trace_before, trace.read_text() if trace.exists() else None)
+        self.assertEqual(status, self.git("status", "--porcelain", cwd=worktree))
+
+    def test_adopting_a_verified_batch_applies_changed_settings_and_reverifies(self):
+        batch = self.fix()["batches"][-1]
+        settings = self.change_settings(lambda s: s["review"].update(model="another-review-model"))
+        seen = []
+        def preflight(session, state, **kwargs):
+            current = next(b for b in state["batches"] if b["id"] == batch["id"])
+            seen.append((current["status"], copy.deepcopy(current["settings"])))
+            session.save(state)        # A save before reverification must not persist a verified batch.
+            seen.append(next(b for b in session.load()["batches"] if b["id"] == batch["id"])["status"])
+        with patch("pr_review.owner_providers.preflight", side_effect=preflight):
+            resumed = self.request("owner-fix", batch=batch["id"], adopt=True)["batches"][-1]
+        self.assertEqual([("paused", settings), "paused"], seen)
+        self.assertEqual(("ready", settings), (resumed["status"], resumed["settings"]))
+        self.assertEqual(1, len(resumed["settings_transitions"]))
+
+    def test_a_saved_commit_transaction_refuses_changed_settings(self):
+        batch = self.started_batch()
+        session = OwnerSession({"session": self.path})
+        state = session.load()
+        state["batches"][-1]["commit_execution"] = {"status": "paused"}
+        session.save(state)
+        before = session.load()["batches"][-1]
+        self.change_settings(lambda s: s["fix"].update(model="different"))
+        self.assertNotIn("settings_pending", self.request("owner-read")["batches"][-1])
+        with self.assertRaisesRegex(ApiError, "commit transaction") as caught:
+            self.request("owner-fix", batch=batch["id"])
+        self.assertEqual("settings_changed", caught.exception.code)
+        self.assertEqual(before, session.load()["batches"][-1])
+
+    def test_preflight_failure_keeps_applied_settings_for_correction(self):
+        batch = self.started_batch()
+        first = self.change_settings(lambda s: s["fix"].update(model="unsupported"))
+        with patch("pr_review.owner_providers.preflight", side_effect=ApiError("unsupported_model", "Unsupported")), \
+                self.assertRaises(ApiError):
+            self.request("owner-fix", batch=batch["id"])
+        paused = self.request("owner-read")["batches"][-1]
+        self.assertEqual(("paused", first), (paused["status"], paused["settings"]))
+        second = self.change_settings(lambda s: s["fix"].update(model="supported"))
+        resumed = self.request("owner-fix", batch=batch["id"])["batches"][-1]
+        self.assertEqual(("ready", second), (resumed["status"], resumed["settings"]))
+        self.assertEqual([first, second], [t["after"] for t in resumed["settings_transitions"]])
+
+    def test_changed_feedback_still_requires_replanning_before_settings_apply(self):
+        batch = self.started_batch()
+        self.change_settings(lambda s: s["fix"].update(model="different"))
+        self.feedback[0]["comments"][0]["body"] = "New requirements"
+        with self.assertRaises(ApiError) as caught:
+            self.request("owner-fix", batch=batch["id"])
+        self.assertEqual("stale_discussion", caught.exception.code)
+        saved = self.request("owner-read")["batches"][-1]
+        self.assertEqual(batch["settings"], saved["settings"])
+        self.assertNotIn("settings_transitions", saved)
+
+    def test_settings_pending_marks_only_resumable_batches_whose_choices_differ(self):
+        from pr_review.settings import derive_final_review
+        self.started_batch()
+        session = OwnerSession({"session": self.path})
+        pending = lambda state: "settings_pending" in session.view(state)["batches"][-1]
+        state = session.load()
+        saved = state["batches"][-1]
+        state["settings"]["recovery_limit_seconds"] = 60
+        state["settings"]["recovery"] = dict(state["settings"]["review"], effort="low")
+        self.assertFalse(pending(state))                     # supervisor settings always follow the session
+        state["settings"] = copy.deepcopy(saved["settings"])
+        state["settings"]["fix"]["model"] = "different"
+        for status, expected in (("paused", True), ("interrupted", True), ("reviewing", True), ("ready", False)):
+            saved["status"] = status
+            self.assertEqual(expected, pending(state), status)
+        saved["status"] = "paused"
+        saved["commit_execution"] = {"status": "paused"}
+        self.assertFalse(pending(state))
+        saved.pop("commit_execution")
+        state["settings"] = copy.deepcopy(saved["settings"])
+        saved["settings"].pop("final_review")                # a legacy implicit final review
+        state["settings"]["final_review"] = derive_final_review(state["settings"]["review"])
+        self.assertFalse(pending(state))
+
+    def test_superseded_batches_are_not_marked_for_settings_changes(self):
+        self.unused_batch_then_verified_replacement()
+        self.change_settings(lambda s: s["fix"].update(model="different"))
+        batches = self.request("owner-read")["batches"]
+        self.assertTrue(batches[0]["superseded_by"])
+        self.assertFalse(any("settings_pending" in b for b in batches))
 
     def test_own_general_comment_can_be_queued_without_an_unread_alert(self):
         item = self.item("comment:999", 999, "comment")

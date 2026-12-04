@@ -570,6 +570,8 @@
       (dolist (line (magit-auto-review-owner--settings-lines
                      (or (alist-get 'effective_settings batch) (alist-get 'settings batch)) t))
         (insert line "\n"))
+      (when (magit-auto-review--true-p (alist-get 'settings_pending batch))
+        (insert "Resume uses the current session settings for unfinished work.\n"))
       (if (alist-get 'environment_profile batch)
           (dolist (attempt (alist-get 'attempts batch))
             (dolist (entry (alist-get 'stages attempt))
@@ -1717,7 +1719,7 @@ SAVED selects the wording of a saved batch."
 Show the fix and task-check roles, then the final reviewer slots and the
 synthesis of the shared review engine.  SETTINGS should be an effective
 configuration, so a legacy session shows what will actually run.  SAVED selects
-the wording of a saved batch's frozen settings."
+the wording of a batch's saved settings."
   (let (lines)
     (dolist (role '(fix review))
       (when-let ((choice (alist-get role settings)))

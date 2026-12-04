@@ -546,8 +546,11 @@ class OwnerAdapter(AcceptanceAdapter):
         self.generation = None
         self.prior = None
         if self.track_requirements:
+            from .owner_state import effective_settings
+            # The configuration that actually runs: a legacy implicit final review follows
+            # task-check changes. Explicit values hash identically (sorted keys).
             inputs = [batch.get('review_reruns'), batch.get('fingerprints'), self.cases(),
-                      batch.get('environment_profile'), batch.get('settings', {}).get('final_review'),
+                      batch.get('environment_profile'), effective_settings(batch.get('settings', {})).get('final_review'),
                       data.get('control_dispute')]
             if batch.get('release_answers'):
                 inputs.append(owner_release.decisions(batch))

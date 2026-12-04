@@ -1293,6 +1293,18 @@
        (should (string-match-p "Saved final review reviewer-2 settings: codex / gpt-6.1-sol (low)" text))
        (should (string-match-p "Saved final review synthesis settings: codex / gpt-6.1-sol (medium) (full checks)" text))))))
 
+(ert-deftest owner/batch-details-say-when-resume-uses-changed-settings ()
+  (owner-test-buffer
+   (let* ((view (owner-test-view)) (batch (car (alist-get 'batches view))))
+     (setf (alist-get 'settings batch) (alist-get 'settings view)
+           (car (alist-get 'batches view)) batch)
+     (magit-auto-review-owner--accept view)
+     (should-not (string-match-p "Resume uses the current session settings" (buffer-string)))
+     (setf (alist-get 'settings_pending batch) t
+           (car (alist-get 'batches view)) batch)
+     (magit-auto-review-owner--accept view)
+     (should (string-match-p "Resume uses the current session settings for unfinished work" (buffer-string))))))
+
 
 
 (require 'magit-auto-review-owner-settings)
@@ -1351,16 +1363,22 @@
      (should (equal "low" (alist-get 'effort (alist-get 'recovery saved))))
      (should (equal "medium" (alist-get 'effort (alist-get 'review saved)))))))
 
-(ert-deftest owner/settings-recovery-changes-are-compatible-with-resume ()
+(ert-deftest owner/settings-changes-apply-to-resumed-batches-but-not-verified-ones ()
   (owner-test-settings
-   (let ((saved (copy-tree magit-auto-review-owner-settings--draft)))
+   (let* ((saved (copy-tree magit-auto-review-owner-settings--draft))
+          (paused `((settings . ,saved) (status . "paused")))
+          (ready `((settings . ,saved) (status . "ready"))))
+     (should (equal "matches saved settings"
+                    (magit-auto-review-owner-settings--batch-hint magit-auto-review-owner-settings--draft paused)))
      (magit-auto-review-owner-settings--set 'recovery_effort "low")
      (setf (alist-get 'recovery_limit_seconds magit-auto-review-owner-settings--draft) 60)
      (should (string-match-p "can change on resume"
-                             (magit-auto-review-owner-settings--batch-hint magit-auto-review-owner-settings--draft saved)))
+                             (magit-auto-review-owner-settings--batch-hint magit-auto-review-owner-settings--draft paused)))
      (magit-auto-review-owner-settings--set 'review_effort "medium")
-     (should (string-match-p "restore saved settings"
-                             (magit-auto-review-owner-settings--batch-hint magit-auto-review-owner-settings--draft saved))))))
+     (should (string-match-p "resume uses these settings for unfinished work"
+                             (magit-auto-review-owner-settings--batch-hint magit-auto-review-owner-settings--draft paused)))
+     (should (string-match-p "verified; changes apply to new batches"
+                             (magit-auto-review-owner-settings--batch-hint magit-auto-review-owner-settings--draft ready))))))
 
 (ert-deftest owner/settings-final-choices-round-trip-and-slots-are-independent ()
   (owner-test-settings

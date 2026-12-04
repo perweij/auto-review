@@ -79,6 +79,36 @@ def update_recovery_settings(settings, current):
             settings.pop(key, None)
 
 
+def execution_settings(settings):
+    """Effective model choices of a batch, excluding the always-current supervisor settings."""
+    return {key: value for key, value in effective_settings(settings).items() if key not in RECOVERY_SETTINGS}
+
+
+def settings_differ(saved, current):
+    """Whether resuming with ``current`` changes a model choice, not only its representation."""
+    return execution_settings(saved) != execution_settings(current)
+
+
+def settings_change(before, after):
+    """Changed execution choices as display lines, plus whether fix and final review changed."""
+    old, new = execution_settings(before), execution_settings(after)
+    label = lambda choice: (f"{choice['provider']}/{choice['model']} ({choice['effort']})"
+                            if isinstance(choice, dict) else "none")
+    lines = [f"{name} {label(old.get(role))} → {label(new.get(role))}"
+             for role, name in (("fix", "implementation"), ("review", "task checks")) if old.get(role) != new.get(role)]
+    final_old, final_new = old.get("final_review") or {}, new.get("final_review") or {}
+    slots_old = {s["id"]: s for s in final_old.get("reviewer_slots", [])}
+    slots_new = {s["id"]: s for s in final_new.get("reviewer_slots", [])}
+    for slot in sorted(slots_old.keys() | slots_new.keys()):
+        if slots_old.get(slot) != slots_new.get(slot):
+            lines.append(f"final {slot} {label(slots_old.get(slot))} → {label(slots_new.get(slot))}")
+    if final_old.get("synthesis") != final_new.get("synthesis"):
+        lines.append(f"final synthesis {label(final_old.get('synthesis'))} → {label(final_new.get('synthesis'))}")
+    if final_old.get("synthesis_tests") != final_new.get("synthesis_tests"):
+        lines.append(f"synthesis tests {final_old.get('synthesis_tests')} → {final_new.get('synthesis_tests')}")
+    return lines, old.get("fix") != new.get("fix"), final_old != final_new
+
+
 def issue_settings(settings):
     """Effective harness and acceptance choices, excluding unused task checks."""
     effective = effective_settings(settings)
@@ -391,6 +421,12 @@ class OwnerSession:
                 if batch.get('execution_kind') != 'issue_harness' and batch.get('status') in ('paused', 'interrupted', 'running'):
                     update_recovery_settings(effective, result['settings'])
                     effective.setdefault('recovery', dict(batch['settings']['review'], inherited=True))
+                # Resume uses the session's current choices for this batch's unfinished work.
+                batch.pop('settings_pending', None)
+                if (batch.get('execution_kind') != 'issue_harness' and batch.get('status') != 'ready'
+                        and batch['id'] not in superseded and not batch.get('commit_execution')
+                        and settings_differ(batch['settings'], result['settings'])):
+                    batch['settings_pending'] = True
         from . import usage
         result['usage'] = usage.summary(usage.owner_root(self, result))
         result.update(session=str(self.path), revision=result.pop("sequence"))

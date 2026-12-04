@@ -12,7 +12,8 @@ from .common import ApiError, digest, now
 from .events import emit
 from .operations import operation
 from . import owner_format, acceptance, owner_git as workspace, owner_providers as models, owner_commit_plan, owner_auto_commit, owner_contracts, review_history
-from .owner_state import refresh, superseded_batches, active_feedback_keys, issue_settings, can_retry_final_recovery, update_recovery_settings
+from .owner_state import (refresh, superseded_batches, active_feedback_keys, issue_settings, can_retry_final_recovery,
+                          update_recovery_settings, settings_differ, settings_change)
 
 
 def validate_plan(value, items, *, recovery=None):
@@ -734,7 +735,7 @@ def task_review(session, state, batch, task, data):
 
 
 def run_task(session, state, batch, task):
-    # execute() has already checked source, Git state, feedback, and settings.
+    # execute() has already checked source, Git state and feedback, and applied current settings.
     # An unfinished assessment retries review. A completed rejection instead
     # supplies the existing findings to the bounded repair path below.
     saved_review = None
@@ -1125,6 +1126,31 @@ def hold_task(session, state, batch, task, remaining):
     emit('progress', message=f"Holding task {task['id']} ({finding_label(batch, keys)}): {task['recovery_stop']}")
 
 
+def apply_settings(state, batch):
+    """Use the session's current choices for unfinished work of a stopped batch.
+
+    Completed attempts, reviews and traces keep their recorded choices. The caller
+    saves the batch together with its next state change; an early return without
+    model work leaves the transition to be applied by the next resume.
+    """
+    before, after = batch['settings'], copy.deepcopy(state['settings'])
+    lines, fix_changed, final_changed = settings_change(before, after)
+    batch.setdefault('settings_transitions', []).append({
+        'id': uuid.uuid4().hex, 'at': now(), 'before': copy.deepcopy(before),
+        'after': copy.deepcopy(after), 'checkpoint': copy.deepcopy(batch['checkpoint'])})
+    batch['settings'] = after  # Replace, never edit in place: attempt records may share the old choices.
+    if batch['status'] == 'ready':
+        # Only reachable when adopt/replan/skip reopens it. Never persist it as verified again.
+        batch['status'] = 'paused'
+    notes = ['Completed work keeps its original attribution']
+    if fix_changed:
+        notes.append('task repairs start a fresh fixer conversation')
+    if final_changed:
+        notes.append('final-review stages using changed choices run again for the current candidate')
+    emit('progress', message="Using current settings for this batch's unfinished work: "
+         + '; '.join(lines) + '. ' + '; '.join(notes) + '.')
+
+
 def execute(session, state, request):
     from . import owner_reports
     return owner_reports.execute(_execute, session, state, request)
@@ -1224,6 +1250,16 @@ def _execute(session, state, request):
                         completing = True
                         return owner_auto_commit.execute(session, state, batch, remote)
                     return session.view(state)
+                started = batch.get("attempts") or batch.get("plans") or batch.get("tasks")
+                if not is_harness and started and settings_differ(batch["settings"], state["settings"]):
+                    # Refuse before orphan marking and report attachment, so the batch stays exactly as saved.
+                    if batch["status"] == "ready" and not controls:
+                        batch = None
+                        raise ApiError("settings_changed", "This batch is already verified with its saved settings; changed "
+                                       "settings apply to new batches. Adopt or replan it to reverify with the current settings.")
+                    if batch.get("commit_execution"):
+                        batch = None
+                        raise ApiError("settings_changed", "Finish the saved commit transaction before changing its execution settings.")
                 orphaned = [a for a in batch["attempts"] if a["status"] == "running"]
                 for attempt in orphaned:
                     attempt.update(status="interrupted", finished_at=now(), error="Owning operation ended before recording completion.")
@@ -1307,21 +1343,21 @@ def _execute(session, state, request):
                 if published_baseline:
                     # The remote now contains the exact local baseline already used for these tasks.
                     batch["remote_head"] = remote
-                if not is_harness:
-                    # Only future supervisor choices and the optional time limit can change on a started batch.
-                    update_recovery_settings(batch['settings'], state['settings'])
-                same_settings = (issue_settings(batch['settings']) == issue_settings(state['settings']) if is_harness
-                                 else batch['settings'] == state['settings'])
-                if not same_settings:
-                    if is_harness:
+                if is_harness:
+                    if issue_settings(batch['settings']) != issue_settings(state['settings']):
                         from .issue_settings import change_batch
                         change_batch(session, state, batch)
-                    elif batch.get("attempts") or batch.get("plans") or batch.get("tasks"):
-                        raise ApiError("settings_changed", "Model work has already started. Restore the batch's saved provider settings (shown in its details) before resuming it.")
-                    else:
+                else:
+                    # Supervisor choices and the optional time limit always follow the session.
+                    update_recovery_settings(batch['settings'], state['settings'])
+                    if batch['settings'] != state['settings'] and not started:
                         # Untouched interactive batches can correct preflight choices.
                         batch["settings"] = copy.deepcopy(state["settings"])
                         session.save(state)
+                    elif settings_differ(batch['settings'], state['settings']):
+                        apply_settings(state, batch)
+                    # A difference only in representation (an implicit final review saved
+                    # explicitly) changes no model; the batch keeps its equivalent value.
             else:
                 items = session.items(state, request.get("items"))
                 if any(not i["actionable"] for i in items):
