@@ -80,6 +80,34 @@ class AutoCommitTest(unittest.TestCase):
         self.assertEqual([r["id"] for r in again["replies"]], [r["id"] for r in view["replies"]])
         self.assertEqual(invoke.call_count, calls)
 
+    def test_already_addressed_thread_in_a_changed_batch_cites_its_verified_commits(self):
+        original = self.fixture.model
+
+        def model(session, state, batch, role, context):
+            value = original(session, state, batch, role, context)
+            for outcome in value.get("outcomes", []) if role != "plan" else []:
+                if outcome["item"] == "thread:T2":
+                    outcome["status"] = "already_addressed"
+            return value
+        with patch("pr_review.owner_providers.invoke", side_effect=model):
+            view = self.start()
+        batch = view["batches"][-1]
+        self.assertEqual(batch["commit_execution"]["status"], "complete")
+        commits = batch["commit_progress"]["commits"]
+        fixed, addressed = sorted(view["replies"], key=lambda r: r["target"]["root_id"])
+        self.assertTrue(fixed["body"].startswith("Fixed in "))
+        self.assertEqual(addressed["target"], {"kind": "reply", "root_id": 102})
+        self.assertEqual(addressed["commits"], batch["commit_progress"]["items"]["thread:T2"])
+        self.assertIn(commits[-1], addressed["commits"])
+        self.assertTrue(addressed["body"].startswith("Verified that this concern is addressed; the verified result is in "))
+        self.assertEqual((addressed["status"], addressed["awaiting_push"]), ("staged", True))
+        self.push(commits[-1])
+        preview = self.request("owner-prepare")
+        self.assertEqual(len(preview["replies"]), 2)
+        published = self.request("owner-publish", token=preview["token"])
+        self.assertTrue(all(r["status"] == "published" for r in published["replies"]))
+        self.assertEqual([p[1] for p in self.fixture.posts], ["comments/101/replies", "comments/102/replies"])
+
     def test_publication_keeps_pending_selection_and_never_silently_omits_unpushed_replies(self):
         view = self.start()
         commits = view["batches"][-1]["commit_progress"]["commits"]

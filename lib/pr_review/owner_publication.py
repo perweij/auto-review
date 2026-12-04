@@ -18,6 +18,10 @@ def fixed_items(batch):
     return {o["item"] for o in batch.get("review", {}).get("outcomes", []) if o["status"] == "fixed"}
 
 
+def addressed_items(batch):
+    return {o["item"] for o in batch.get("review", {}).get("outcomes", []) if o["status"] == "already_addressed"}
+
+
 def bind_exact(batch, progress):
     """Keep explicit human associations when recording exact local matches."""
     associations = batch.setdefault("associations", {})
@@ -138,14 +142,23 @@ def draft_verified_threads(session, state, batch, remote, *, latest=None):
                 or not thread.get('can_reply') or any(r['source'] == thread['key'] for r in state['replies'])):
             continue
         extra = {}
-        if outcome['status'] == 'already_addressed':
-            baseline = batch.get('baseline')
-            if (not baseline or baseline != batch.get('remote_head')
-                    or session.repo.git('rev-parse', baseline + '^{tree}').stdout.strip() != batch.get('final_tree')
-                    or (remote and not workspace.ancestor(session, baseline, remote))):
+        baseline = batch.get('baseline')
+        unchanged = (baseline and baseline == batch.get('remote_head')
+                     and session.repo.git('rev-parse', baseline + '^{tree}').stdout.strip() == batch.get('final_tree'))
+        if outcome['status'] == 'already_addressed' and unchanged:
+            if remote and not workspace.ancestor(session, baseline, remote):
                 continue
             commits = [baseline]
             prefix = 'Verified that this concern was already addressed at '
+        elif outcome['status'] == 'already_addressed':
+            # The batch changed code for other feedback, so the verification
+            # applies to its commits rather than the baseline.
+            commits = batch.get('commit_progress', {}).get('items', {}).get(key)
+            if not commits or not batch.get('commit_progress', {}).get('complete') or item['kind'] != 'thread':
+                continue
+            pushed = bool(remote and all(workspace.ancestor(session, sha, remote) for sha in commits))
+            extra = dict(automatic=True, commit_repository=repository, awaiting_push=not pushed, push_confirmed=pushed)
+            prefix = 'Verified that this concern is addressed; the verified result is in '
         elif outcome['status'] == 'fixed' and item['kind'] == 'local_review':
             commits = batch.get('commit_progress', {}).get('items', {}).get(key)
             if not commits or commits != batch.get('associations', {}).get(key, {}).get('commits'):
@@ -222,7 +235,7 @@ def automatic_proof(session, state, reply):
             return False
     if (not batch or batch["status"] != "ready" or not owner_contracts.current(batch) or batch.get("integrity_failure")
             or batch.get("commit_execution", {}).get("inspection_required")
-            or key not in fixed_items(batch)
+            or key not in fixed_items(batch) | addressed_items(batch)
             or (key == reply["source"] and batch.get("verified_fingerprints", {}).get(key) != reply["fingerprint"])
             or reply.get("commit_repository") != state.get("push_target", {}).get("repository")):
         return False

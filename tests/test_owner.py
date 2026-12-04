@@ -1795,7 +1795,9 @@ class OwnerTest(unittest.TestCase):
             self.fix()
         self.commit_fix()
         view = self.request("owner-associate")
-        self.assertEqual(view["replies"], [])
+        # Verified threads are answered with the verified commits, never as "Fixed in".
+        self.assertTrue(view["replies"])
+        self.assertTrue(all(r["body"].startswith("Verified that this concern is addressed") for r in view["replies"]))
 
     def test_fix_attempt_checkpoints_formatted_new_files_before_task_review(self):
         from pr_review.processes import Result

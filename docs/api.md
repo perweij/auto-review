@@ -345,6 +345,10 @@ launching Git. Resuming scans for exact commits before retrying and bypasses
 provider execution for a ready batch. An already pushed recognized prefix is
 accepted; unrelated remote changes pause recovery. Replanning/adoption after
 HEAD advances requires a new batch. `g`/`owner-reconcile` checks local state and restores missing reply drafts for completed automatic batches.
+A verified `already_addressed` thread gets a reply too: "Verified that this concern was
+already addressed at" the baseline when the batch changed nothing, otherwise "Verified that
+this concern is addressed; the verified result is in" the commits recorded for it in
+`commit_progress.items`. The latter waits for those commits to be pushed, like a fix reply.
 
 Confirmed automatic commits create exact associations and idempotent generated
 replies, then reconcile local findings. `batch.reply_issues` contains item/reason
