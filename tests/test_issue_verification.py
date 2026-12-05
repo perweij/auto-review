@@ -248,6 +248,131 @@ class VerificationRecoveryTest(ScriptedProviders, unittest.TestCase):
         turn['receipts'][2]['status'] = 'fail'
         self.assertFalse(issue_supervision.demonstrated(turn, ['R1']))
 
+    def test_version_two_batch_retains_regression_schema(self):
+        def implement(session, state, batch, specification, feedback):
+            batch['issue_recovery_version'] = 2
+            return test_issue_engine.IssueEngineTest.fix(self, session, state, batch, specification, feedback)
+        with patch('pr_review.issue_harness.invoke', side_effect=implement):
+            result = self.f.start(issue_harness=True)
+        self.assertEqual('ready', result['batches'][-1]['status'])
+        self.last()
+        schema = json.loads((self.workspace() / 'prompts/synthesis.schema.json').read_text())
+        self.assertIn('regression_basis', schema['required'])
+        self.assertNotIn('related_examples', schema['properties'])
+
+    def test_persistent_recovery_failure_returns_to_fixer_only_once(self):
+        from pr_review import issue_harness
+        state, batch = self.pending()
+        batch['review_history']['cycles'] = [dict(id=1)]
+        batch['harness_phase'] = 'review'
+        failure = dict(status='fail', summary='marker is missing', next_action='inspect_recovery')
+        with patch('pr_review.issue_recovery_checks.gate', return_value=failure), \
+                patch('pr_review.issue_harness.invoke', side_effect=self.fix) as fixer, \
+                patch('pr_review.issue_candidate.selection', return_value=[]):
+            for _ in range(2):
+                with self.assertRaises(ApiError) as caught:
+                    issue_harness.execute(self.session, state, batch, batch['remote_head'])
+                self.assertEqual('blocked_external', caught.exception.code)
+                self.assertIn('marker is missing', str(caught.exception))
+            self.assertEqual(1, fixer.call_count)
+        self.assertEqual(1, batch['check_return_cycle'])
+        self.assertEqual('review', batch['harness_phase'])
+
+    def test_actual_fixer_tree_gate_and_terminal_diagnosis_reuse(self):
+        self.run_recurring_repair(interrupt=False)
+
+    def test_interrupted_limit_diagnosis_uses_submitted_proposal_on_allocation(self):
+        self.run_recurring_repair(interrupt=True)
+
+    def run_recurring_repair(self, *, interrupt):
+        from pr_review import issue_supervision, issue_recovery_checks as checks
+        state, batch = self.pending()
+        self.assertEqual(3, batch['issue_recovery_version'])
+        spec = {'body': 'The marker file must exist.'}
+        case = dict(name='marker', covers=['R1'], reference='plan', quote=spec['body'],
+                    argv=['test', '-f', 'marker'], stdin='', predicts_pass=False)
+        proposal = dict(action='experiment', hypothesis='Missing marker', focus='Create marker',
+                        comparisons=[], probes=[case], patch='diff --git a/marker b/marker\nnew file mode 100644\n'
+                        '--- /dev/null\n+++ b/marker\n@@ -0,0 +1 @@\n+done\n')
+        tree = batch['checkpoint']['tree']
+        ep = dict(tree=tree, blockers=['R1'], status='pending', turns=[])
+        batch.update(issue_supervision={'1': ep}, supervisor_choice=batch['settings']['fix'])
+        hist = batch['review_history']
+        hist.update(cycles=[dict(id=1, origin='first', blockers=['R1'])],
+                    findings={'R1': {'observations': [{'finding': {'evidence': 'Missing marker'}}]}})
+        with patch('pr_review.owner_experiments.investigate', return_value=proposal):
+            issue_supervision.guidance(self.session, state, batch, spec)
+        self.assertEqual('fail', checks.gate(self.session, state, batch, spec)['status'])
+        self.assertNotIn('verified_fixer', ep)
+        (Path(state['worktree']) / 'marker').write_text('equivalent implementation\n')
+        batch['checkpoint'] = owner_git.checkpoint(self.session, state, 'actual fixer')
+        actual = batch['checkpoint']['tree']
+        batch['attempts'].append(dict(kind='issue_harness', recovery_cycle=1, status='complete', path='attempt-1',
+                                      before={'tree': tree}, after={'tree': actual}))
+        self.assertIsNone(checks.gate(self.session, state, batch, spec))
+        with patch('pr_review.owner_experiments.replay', side_effect=AssertionError('duplicate replay')):
+            self.assertIsNone(checks.gate(self.session, state, batch, spec))
+        self.assertEqual(actual, ep['verified_fixer']['tree'])
+        record = dict(id='rejected', cycle=1, candidate=dict(tree=actual), lineage={'F1': 'R2'}, raw=dict(
+            assessment='changes_requested', findings=[dict(id='F1', blocking=True, evidence='File is empty')],
+            related_examples=[dict(blocker='F1', prior_id='R1', quote=spec['body'])]))
+        hist['rounds'] = [dict(id='first', candidate=dict(tree=tree), raw={}), record]
+        hist['findings']['R2'] = {'observations': [{'finding': record['raw']['findings'][0]}]}
+        binding = checks.contract(state, batch, spec)
+        batch['review_stop'] = dict(details={})
+        unrelated = dict(record, raw=dict(record['raw'], related_examples=[]))
+        self.assertIsNone(issue_supervision.episode_for(batch, ['R2'], unrelated, binding))
+        batch['settings']['recovery_limit_seconds'] = 0
+        with patch('pr_review.owner_experiments.investigate', side_effect=AssertionError('budget exhausted')):
+            issue_supervision.diagnose_limit(self.session, state, batch, spec, record, binding)
+        self.assertEqual('budget_exhausted', batch['review_stop']['details']['diagnosis']['status'])
+        batch['settings'].pop('recovery_limit_seconds')
+        discriminating = dict(case, name='content', covers=['R2'], argv=['test', '-f', 'content'])
+        boundary = dict(case, covers=['R2'], predicts_pass=True)
+        changed = dict(proposal, probes=[discriminating, boundary], patch=proposal['patch'].replace('marker', 'content'),
+                       strategy_change=[dict(requirement='R2', common_cause='Existence alone is insufficient',
+                             different_approach='Preserve both files', discriminator='content', boundary_check='marker')])
+        if interrupt:
+            def submit_then_interrupt(session, state, batch, context):
+                scratch = context['directory'] / 'scratch'
+                scratch.mkdir()
+                (scratch / 'submitted-proposal.json').write_text(json.dumps(changed))
+                raise KeyboardInterrupt
+            with patch('pr_review.owner_experiments.investigate', side_effect=submit_then_interrupt):
+                with self.assertRaises(KeyboardInterrupt):
+                    issue_supervision.diagnose_limit(self.session, state, batch, spec, record, binding)
+            state = self.session.load()
+            batch = state['batches'][-1]
+            diag, = batch['issue_diagnoses'].values()
+            self.assertEqual('pending', diag['status'])
+            with patch('pr_review.owner_experiments.investigate', side_effect=AssertionError('duplicate dispatch')):
+                issue_supervision.diagnose_limit(self.session, state, batch, spec, record, binding)
+                cycle = dict(id=2, blockers=['R2'], origin=record['id'])
+                batch['review_history']['cycles'].append(cycle)
+                issue_supervision.schedule(batch, cycle, record, binding)
+                issue_supervision.guidance(self.session, state, batch, spec)
+            self.assertEqual('complete', diag['status'])
+            self.assertEqual(diag['handoff'], batch['issue_supervision']['2']['handoff'])
+            return
+        with patch('pr_review.owner_experiments.investigate', return_value=changed) as model:
+            issue_supervision.diagnose_limit(self.session, state, batch, spec, record, binding)
+            issue_supervision.diagnose_limit(self.session, state, batch, spec, record, binding)
+            self.assertEqual(1, model.call_count)
+        self.assertEqual(1, len(hist['cycles']))
+        diag, = batch['issue_diagnoses'].values()
+        self.assertIn('handoff', diag)
+        self.assertEqual(['R2'], list(diag['strategy']))
+        self.assertEqual(1, len(diag['turns']))
+        issue_supervision.schedule(batch, dict(id=2, blockers=['R2']), record, binding)
+        self.assertEqual(diag['handoff'], batch['issue_supervision']['2']['handoff'])
+        self.assertEqual(2, diag['allocated_to'])
+        with patch('pr_review.owner_experiments.replay', side_effect=AssertionError('tampered receipt reused')):
+            gate_account = ep['gate_accounts'][ep['verified_fixer']['gate']]
+            receipt, = gate_account['receipts'].values()
+            Path(receipt['path']).write_text('{}')
+            with self.assertRaisesRegex(ApiError, 'measurement changed'):
+                checks.gate(self.session, state, batch, spec)
+
     def test_exhausted_investigation_hands_unexecuted_case_to_fixer(self):
         from pr_review import issue_supervision
         state, batch = self.pending()

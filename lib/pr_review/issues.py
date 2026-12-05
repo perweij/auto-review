@@ -614,12 +614,18 @@ class Workflow:
                         'max_repair_cycles': current['max_repair_cycles'],
                         'stop_reason': current.get('review_stop', {}).get('code')}
                     if current.get('issue_recovery_version'):
+                        from .issue_recovery_checks import spent_seconds
                         state['review_progress'].update(supervisor=current['supervisor_choice'],
                             candidate_checks=[{k: r.get(k) for k in ('command', 'tree', 'status', 'elapsed_seconds')}
                                               for r in current.get('candidate_checks', [])],
                             investigations=[dict(cycle=k, status=e['status'], blockers=e['blockers'],
-                                seconds=sum(t.get('seconds', 0) for t in e['turns']), outcome=e.get('guidance'))
+                                seconds=spent_seconds(e), outcome=e.get('guidance'))
                                 for k, e in current.get('issue_supervision', {}).items()])
+                    if current.get('issue_diagnoses'):
+                        state['review_progress']['limit_diagnoses'] = [
+                            dict(round=ep['round'], status=ep['status'], blockers=ep['blockers'],
+                                 outcome=ep.get('guidance'), allocated_to=ep.get('allocated_to'), seconds=spent_seconds(ep))
+                            for ep in current['issue_diagnoses'].values()]
                 if rerun and rerun['id'] in (current or {}).get('review_reruns_applied', []):
                     rerun['status'] = 'complete'
                 self.save()
@@ -1236,6 +1242,8 @@ def dispatch(request):
                 if exc.code in ('repair_limit', 'review_conflict') or exc.details.get('stop_reason') == 'adjudication_complete':
                     details = exc.details
                     resume = review_history.resume_command(flow.state['issue'], flow.repo.identity, exc.code, details)
+                    if details.get('next_action') == 'verify_environment':
+                        body += '\n\nRestore the verification prerequisite identified in the local diagnosis before resuming.'
                     body += (f"\n\nDisputed findings: {', '.join(details.get('disputed_findings', [])) or 'none'}"
                              f"\nRepair cycles: {details['repair_cycles_used']}/{details['max_repair_cycles']}"
                              f"\nLocal worktree: {flow.state.get('worktree')}\nArtifact: {details.get('artifact')}"

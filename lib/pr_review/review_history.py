@@ -75,6 +75,21 @@ def validate_regressions(value, baseline):
         seen.add(row['blocker'])
 
 
+def validate_examples(value, frozen, plan):
+    rows = value.get('related_examples')
+    if not isinstance(rows, list):
+        invalid('related_examples must be an array.')
+    new = {link['local_id'] for link in value['finding_lineage'] if link['prior_id'] is None}
+    new &= {f['id'] for f in value['findings'] if f['blocking']}
+    for row in rows:
+        if (not isinstance(row, dict) or set(row) != {'blocker', 'prior_id', 'quote'}
+                or not all(isinstance(v, str) and v.strip() for v in row.values())
+                or row['blocker'] not in new or row['prior_id'] not in frozen['findings']
+                or row['quote'] not in plan):
+            invalid('Another example needs a new blocker, a known prior finding and an exact plan citation.')
+        new.remove(row['blocker'])
+
+
 def invalid(message):
     raise ApiError('invalid_result', 'Review lineage: ' + message)
 
@@ -224,6 +239,11 @@ def stop(batch, code, round_record, reason, *, context=None):
 def raise_stop(batch):
     saved = batch['review_stop']
     details = {**saved['details'], 'max_repair_cycles': batch['max_repair_cycles']}
+    diagnosis = batch.get('issue_diagnoses', {}).get(details.get('diagnosis', {}).get('key'))
+    if diagnosis:
+        details['diagnosis'] = dict(details['diagnosis'], status=diagnosis['status'], summary=diagnosis.get('guidance'))
+        if any(r.get('unavailable_project') for turn in diagnosis['turns'] for r in turn.get('receipts', [])):
+            details['next_action'] = 'verify_environment'
     raise ApiError(saved['code'], details['summary'], **details)
 
 
@@ -242,6 +262,8 @@ def context_identity(session, state, batch):
     test_evidence.index(refs)
     issue_verification.index(batch)
     return digest({'tree': batch['checkpoint']['tree'], 'baseline': batch['baseline'],
+        **({'issue_recovery_version': 3, 'environment_profile': batch.get('environment_profile')}
+           if batch.get('issue_recovery_version') == 3 else {}),
         'specification': document['locator'], 'feedback': [specification.provenance(i) for i in session.items(state, batch['items'])],
         'trust': [state.get('trusted_snapshot'), state.get('trusted_configuration')],
         'settings': batch.get('review_identity_settings', batch['settings']),

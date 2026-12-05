@@ -13,7 +13,7 @@ from pathlib import Path
 
 from .forge_context import owner_change
 
-from . import issue_candidate, issue_supervision
+from . import issue_candidate, issue_supervision, issue_recovery_checks
 from . import fixer_sessions, issue_report, usage
 from .common import ApiError, digest, now
 from .events import emit
@@ -224,6 +224,8 @@ def _invoke(session, state, batch, specification, feedback):
               'conversation': key, 'session_resumed': bool(conversation.get('started')),
               'path': str(directory), 'argv': args, 'before': before, 'git_admin_before': admin,
               'status': 'running', 'started_at': now(), 'test_evidence_version': test_evidence.VERSION}
+    if batch.get('issue_recovery_version') == 3:
+        record['recovery_cycle'] = len(batch.get('review_history', {}).get('cycles', []))
     batch.setdefault('attempts', []).append(record)
     session.save(state)
     def event_line(stream, line):
@@ -333,7 +335,7 @@ def report(session, state, batch, specification, feedback):
 
 
 def require_supported(batch):
-    if batch.get('issue_recovery_version') not in (None, 1, 2):
+    if batch.get('issue_recovery_version') not in (None, 1, 2, 3):
         raise ApiError('unsupported_session', 'Unsupported issue recovery version.')
     if (batch.get('execution_kind') != 'issue_harness'
             or any(t.get('status') != 'complete' for t in batch.get('tasks', []))):
@@ -479,6 +481,18 @@ def execute(session, state, batch, remote):
             batch['harness_phase'] = 'review'
             consume_result(batch, candidate)
             session.save(state)
+        if batch.get('issue_recovery_version') == 3:
+            failure = issue_recovery_checks.gate(session, state, batch, approved)
+            if failure:
+                cycle = batch['review_history']['cycles'][-1]['id']
+                if failure['status'] == 'fail' and batch.get('check_return_cycle') != cycle:
+                    batch['check_return_cycle'] = cycle
+                    implementation_feedback = feedback + ['Correct the verified recovery check: ' + failure['summary']]
+                    batch.update(harness_feedback=implementation_feedback, harness_phase='implement')
+                    session.save(state)
+                    continue
+                raise ApiError('blocked_external', 'Supervised repair check: ' + failure['summary'],
+                               next_action=failure['next_action'])
         saved_stop = batch.get('review_stop') if review_history.enabled(batch) else None
         adjudication_only = batch.get('harness_phase') == 'adjudication'
         saved_decision = batch.get('review_decision')
@@ -575,13 +589,19 @@ def execute(session, state, batch, remote):
             implementation_feedback = feedback
             if review_history.enabled(batch):
                 record = next(r for r in review_history.ledger(batch)['rounds'] if r['id'] == batch['review_round'])
+                binding = issue_recovery_checks.contract(state, batch, approved) if batch.get('issue_recovery_version') == 3 else None
                 try:
                     cycle = review_history.allocate(batch, record, feedback)
-                    issue_supervision.schedule(batch, cycle, record)
+                    issue_supervision.schedule(batch, cycle, record, binding)
                     batch['trace_next'] = session_trace.decision('repair_allocated', sources=[acceptance_trace], summary=review['summary'], key=record['id'])
-                except ApiError:
+                except ApiError as exc:
+                    if exc.code != 'repair_limit':
+                        raise
                     batch['review_stop']['context'] = review_history.context_identity(session, state, batch)
                     session.save(state)
+                    if binding:
+                        issue_supervision.diagnose_limit(session, state, batch, approved, record, binding)
+                        review_history.raise_stop(batch)
                     raise
                 session.save(state)  # Allocation and implementation transition precede the provider.
             else:

@@ -88,6 +88,8 @@ if 'requirements' in schema.get('required', []) and 'requirements' not in value:
             status = 'open' if any(r['prior_id'] == key for r in rows) else 'resolved'
             dispositions.append(dict(finding_id=key, status=status, evidence='Fixture observation on current candidate', reason='Replayed fixture'))
     value.update(requirements=rows, previous_dispositions=dispositions)
+if 'related_examples' in schema.get('required', []):
+    value.setdefault('related_examples', [])
 if 'regression_basis' in schema.get('required', []):
     value.setdefault('regression_basis', [])
 if 'finding_lineage' in schema.get('required', []) and 'finding_lineage' not in value:

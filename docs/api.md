@@ -1317,6 +1317,14 @@ remain optional and nonblocking. Assignment policy and GitLab support are unchan
 
 ### Issue execution reports
 
+New issue batches record `issue_recovery_version: 3`. Acceptance synthesis can
+link a new blocker to a previous finding in `related_examples` using an exact
+approved-plan quotation. When the verified repair still leaves the requirement
+open, the issue result field `limit_diagnoses` reports each terminal diagnosis by
+review round, status, blockers and outcome. Its `allocated_to` field identifies
+the repair cycle that consumed it after an allowance increase. A diagnosis
+alone consumes recovery time and leaves `repair_cycles_used` unchanged.
+
 `issue-run` accepts optional Boolean `session_report`; omission retains the
 session preference. Result fields `report_path`, `report_data_path`,
 `report_publication` and `report_warning` are additive. Report publication status

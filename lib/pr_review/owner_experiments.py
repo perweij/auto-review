@@ -56,7 +56,7 @@ ordinary experiments. Independent reviewers will see both measurements.
 When independently_reviewed_comparisons is supplied, review already checked those requirements on
 the current tree. Focus the next patch on the outstanding blocker. The controller will replay the
 originals and alternatives and request fresh independent evidence on the fixer's actual candidate.
-When strategy_change is present, two checked repairs left the same supported requirement open.
+When strategy_change is present, independent review still found the requirement open after a checked repair.
 Explain the common cause across the supplied approaches and propose a materially different approach.
 For each recurring ID addressed in this experiment register a discriminating probe by name or saved control ID
 in strategy_change. Cover additional IDs in later experiments when needed. The probe must exercise the
@@ -242,7 +242,7 @@ This submits the proposal immediately and ends your call. You can also return th
         timeout = min(budget.check(), runtime.model_timeout or float('inf'))
         result = processes.run(argv, cwd=cwd, env=env, input_bytes=prompt.encode(), timeout=timeout,
                                stage='owner-supervisor', model_events=True, stdout_path=directory / 'events.jsonl',
-                               stderr_path=directory / 'stderr.log', usage_call=usage.choice('owner/supervisor', choice),
+                               stderr_path=directory / 'stderr.log', usage_call=usage.choice(context.get('usage_role', 'owner/supervisor'), choice),
                                complete_when=submission_ready)
         if result.reason == 'submitted':
             return submitted

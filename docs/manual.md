@@ -185,6 +185,19 @@ out, the fixer receives the available results and a path to the missing cases.
 A blocking finding evidenced on both sides of a targeted repair can also
 trigger investigation when other verification is pending. The controller
 compares distinct candidate trees and still requires complete evidence for acceptance.
+In new issue batches the controller also runs every check from a demonstrated
+repair on the tree the fixer submits. An equivalent implementation can pass.
+A failed check shares the preview's one correction per cycle. A second failure
+or an inconclusive check stops execution and identifies the case to inspect.
+
+If independent review finds another example of the same requirement on the
+checked fixer tree, the supervisor investigates the attempted change. It must
+reproduce the new example and preserve a separate nearby passing case and the
+earlier mandatory checks. At the repair limit an eligible recurrence can receive
+one diagnosis within the remaining recovery budget. Plain resume returns the
+saved stop. Raising `--max-repair-cycles` authorizes another repair and can reuse
+a demonstrated proposal. A missing verification prerequisite is reported as an
+environment action. Existing batches keep their saved recovery version.
 The ordinary issue-discussion path handles product decisions.
 
 For newly planned issues, the independent plan reviewer looks for checks that

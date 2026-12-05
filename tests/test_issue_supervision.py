@@ -1,5 +1,6 @@
 """Issue recovery compares the right case and keeps replay identities stable."""
 from pathlib import Path
+import json
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
@@ -90,3 +91,53 @@ class IssueReplayTest(unittest.TestCase):
         self.assertEqual([], omitted)
         self.assertEqual(1, len(following['controls']))
         self.assertEqual(self.turn['sources'], following['sources'])
+
+    def test_related_example_requires_new_blocker_prior_finding_and_exact_quote(self):
+        value = dict(finding_lineage=[dict(local_id='F1', prior_id=None)],
+                     findings=[dict(id='F1', blocking=True)])
+        link = dict(blocker='F1', prior_id='R1', quote='preserve the marker')
+        history = dict(findings={'R1': {}})
+        for row in [dict(link, prior_id='R9'), dict(link, quote='different'), dict(link, blocker='F2')]:
+            with self.subTest(row=row), self.assertRaises(ApiError):
+                review_history.validate_examples(dict(value, related_examples=[row]), history, link['quote'])
+        review_history.validate_examples(dict(value, related_examples=[link]), history, link['quote'])
+        value['findings'][0]['blocking'] = False
+        with self.assertRaises(ApiError):
+            review_history.validate_examples(dict(value, related_examples=[link]), history, link['quote'])
+
+    def test_gate_resumes_missing_check_and_rechecks_after_profile_change(self):
+        from pr_review import issue_recovery_checks as checks
+        from pr_review.storage import hash_file
+        spec = dict(body='required')
+        artifact = self.directory / 'evidence'
+        artifact.write_text('evidence')
+        handoff = dict(controls=[probe('marker'), probe('boundary')], scope=digest([{}, spec]),
+                       patch_path=str(artifact), patch_hash=hash_file(artifact),
+                       evidence=dict(path=str(artifact), hash=hash_file(artifact)))
+        ep = dict(turns=[], handoff=handoff, tree='before')
+        batch = dict(id='test', baseline='base', fingerprints={}, settings={}, attempts=[],
+                     review_history=dict(cycles=[dict(id=1)]), issue_supervision={'1': ep},
+                     checkpoint=dict(tree='after'))
+        session = Mock(path=self.directory)
+        outcomes = iter(['pass', KeyboardInterrupt(), 'inconclusive', 'pass', 'pass', 'pass'])
+        calls = []
+        def replay(session, state, batch, tree, path, case, patch, budget):
+            calls.append(case['name'])
+            status = next(outcomes)
+            if isinstance(status, BaseException):
+                raise status
+            receipt = dict(status=status, unavailable_project='example' if status == 'inconclusive' else None)
+            path.mkdir(parents=True, exist_ok=True)
+            (path / 'receipt.json').write_text(json.dumps(receipt))
+            return receipt
+        with patch.object(recovery.experiments, 'replay', side_effect=replay):
+            with self.assertRaises(KeyboardInterrupt):
+                checks.gate(session, {}, batch, spec)
+            result = checks.gate(session, {}, batch, spec)
+            self.assertEqual('verify_environment', result['next_action'])
+            self.assertIsNone(checks.gate(session, {}, batch, spec))
+            self.assertEqual(['marker', 'boundary', 'boundary', 'boundary'], calls)
+            batch['environment_profile'] = {'version': 1}
+            self.assertIsNone(checks.gate(session, {}, batch, spec))
+            self.assertEqual(['marker', 'boundary'], calls[4:])
+            self.assertIsNone(ep['verified_fixer']['attempt'])
