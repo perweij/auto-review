@@ -505,12 +505,12 @@ def execute(session, state, batch, remote):
             # Keep the original incomplete artifact/ledger and project repair only.
             review = acceptance.project_issue({**result.value, 'assessment': 'changes_requested'})
         repairable = review is not None and review['status'] == 'changes_requested' and review['findings']
+        if (blockers and review_history.enabled(batch) and not result.value.get('questions')
+                and (not repairable or not (adjudication_only or saved_stop or saved_decision))
+                and issue_verification.collect(session, state, batch, blockers)):
+            session_trace.decision('verification_evidence_available', sources=batch.get('trace_verification', []), key=batch.get('harness_candidate_tree'))
+            continue  # Reassess the same tree with the receipts before allocating a repair.
         if review is None or review_history.enabled(batch) and blockers and not repairable:
-            if (review_history.enabled(batch) and blockers and not result.value.get('questions')
-                    and issue_verification.collect(session, state, batch, blockers)):
-                from . import session_trace
-                session_trace.decision('verification_evidence_available', sources=batch.get('trace_verification', []), key=batch.get('harness_candidate_tree'))
-                continue  # Same candidate; only synthesis receives the new evidence.
             # An incomplete review writes no proof. The phase stays 'review', so
             # resume reruns only the stages that lack valid evidence.
             failed_projects = sorted({name for stage in batch.get('attempts', [])[-1].get('stages', {}).values()

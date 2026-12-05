@@ -7,7 +7,7 @@ from pathlib import Path
 import unittest
 from unittest.mock import patch
 
-from engine_fixture import ScriptedProviders
+from engine_fixture import ScriptedProviders, finding
 import test_issue_engine
 from pr_review import owner_git, issue_verification, test_evidence
 from pr_review.common import ApiError
@@ -71,6 +71,41 @@ class VerificationRecoveryTest(ScriptedProviders, unittest.TestCase):
         self.assertEqual(receipt['project'], 'checks')
         self.assertEqual(receipt['expanded_argv'], ['python3', '-m', 'unittest', 'test_verification_case'])
         self.assertEqual(len(receipt['environment_profile_hash']), 64)
+
+    def test_outstanding_approved_check_is_collected_before_repairing_a_defect(self):
+        defect = finding('F1', blocking=True, source='new')
+        collect = issue_verification.collect
+
+        def implement(session, state, batch, specification, feedback):
+            report = self.fix(session, state, batch, specification, feedback)
+            if len(self.turns) == 1:
+                value = json.loads(self.result_file.read_text())
+                value.update(assessment='changes_requested', findings=[defect])
+                self.result_file.write_text(json.dumps(value))
+            else:
+                self.assertEqual(1, len(feedback))
+                self.assertIn('Finding F1', feedback[0])
+                self.verdict('passed')
+            return report
+
+        def verify(session, state, batch, blockers, **kwargs):
+            changed = collect(session, state, batch, blockers, **kwargs)
+            if not kwargs:
+                self.assertTrue(changed)
+                self.assertEqual([], batch['review_history']['cycles'])
+                receipt, = issue_verification.index(batch)
+                self.assertEqual(batch['checkpoint']['tree'], receipt['candidate']['tree'])
+                self.assertEqual(0, receipt['exit_code'])
+                self.verdict('changes_requested', findings=[defect])
+            return changed
+
+        with patch('pr_review.issue_harness.invoke', side_effect=implement), \
+                patch('pr_review.issue_verification.approved_commands', return_value={self.command_text}), \
+                patch('pr_review.issue_verification.collect', side_effect=verify):
+            result = self.f.start(issue_harness=True)
+        self.assertEqual('ready', result['batches'][-1]['status'])
+        self.assertEqual(2, len(self.turns))
+        self.assertEqual(1, len(self.last()['review_history']['cycles']))
 
     def fake_uv(self):
         bindir = self.session.path / 'test-tools'

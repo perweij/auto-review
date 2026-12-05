@@ -1546,17 +1546,18 @@ as completed verification; further repairs still consume the repair allowance.
 Provider records do not independently attest test execution or import CI results.
 See the [API evidence contract](api.md) for schema and artifact layout.
 
-If acceptance has only evidence or policy blockers, the coordinator can run the
-exact supported checks named as code in the approved specification's testing,
-verification or validation section, or in an explicit Run/Execute instruction.
+When a fresh acceptance review reports missing evidence or a policy restriction,
+the coordinator can collect the requested checks before allocating a repair.
+Each check must be supported and named as code in the approved specification's
+testing, verification or validation section, or in an explicit Run/Execute instruction.
 Negative and optional instructions are excluded. Each check
 runs directly, without a shell, in a fresh disposable checkout of the candidate.
 The controller records the launch-time candidate tree, command, exit status and
 logs, and checks tracked source before and after execution. These records supply
 candidate provenance without claiming that implementation checkpoints prove which
-bytes were tested. Synthesis receives the new evidence; valid independent reviews
-and the implementation session are reused. Failed checks still require assessment;
-they never produce automatic acceptance.
+bytes were tested. Synthesis reassesses the same candidate using the new
+evidence and the saved independent reviews. Any remaining defects then enter
+the repair loop. Failed checks still require assessment.
 
 Automatic collection supports `python[3] -m unittest`, `python[3] -m pytest`,
 `pytest`, ordinary `make check/test/lint/verify` targets (including suffixes such
