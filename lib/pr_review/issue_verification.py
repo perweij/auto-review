@@ -24,7 +24,7 @@ from . import isolation, owner_git, processes, specification, test_evidence
 from .review_workspace import CandidateReview, verify_live
 from .storage import hash_bytes, write_json
 
-MAX_COMMANDS = 4
+MAX_COMMANDS = 6
 MAX_SECONDS = 1800
 MAX_LOG_BYTES = 16 * 1024 * 1024
 
@@ -97,7 +97,9 @@ def parse_command(command):
     elif program == 'make':
         valid = len(args) > 1 and all(re.fullmatch(r'(?:check|test|lint|verify)(?:[-_][A-Za-z0-9_-]+)?', a) for a in args[1:])
     else:
-        valid = args in (['ruff', 'check'], ['ruff', 'format', '--check'], ['ty', 'check'])
+        valid = args in (['ruff', 'check'], ['ruff', 'check', '.'],
+                         ['ruff', 'format', '--check'], ['ruff', 'format', '--check', '.'],
+                         ['ty', 'check'], ['pre-commit', 'run', 'pg_format', '--all-files', '--show-diff-on-failure'])
     return Check(argv, environment, args, directory, project) if valid else None
 
 

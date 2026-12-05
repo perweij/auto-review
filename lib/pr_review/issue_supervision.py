@@ -6,10 +6,29 @@ from .common import ApiError, digest
 from .events import emit
 
 
+def evidenced_blockers(record):
+    value = record['raw']
+    if value['assessment'] not in ('changes_requested', 'incomplete') or value.get('questions'):
+        return set()
+    return {record['lineage'][f['id']] for f in value['findings']
+            if f['blocking'] and f.get('evidence', '').strip()}
+
+
 def schedule(batch, cycle, record):
     if not batch.get('issue_recovery_version'):
         return
-    disputed = sorted(set(record.get('supervisor_candidates', [])).intersection(cycle['blockers']))
+    candidates = set(record.get('supervisor_candidates', []))
+    # Compare the repair with its own origin, including saved pre-upgrade rounds.
+    # A missing deployment receipt can leave both rounds incomplete even when
+    # the same defect was observed before and after the targeted repair.
+    history = batch['review_history']
+    repaired = next((c for c in history['cycles'] if c['id'] == record['cycle']), None)
+    if repaired:
+        origin = next(r for r in history['rounds'] if r['id'] == repaired['origin'])
+        if ((record['raw'].get('verification_blockers') or origin['raw'].get('verification_blockers'))
+                and origin['candidate']['tree'] != record['candidate']['tree']):
+            candidates.update(evidenced_blockers(record) & evidenced_blockers(origin) & set(repaired['blockers']))
+    disputed = sorted(candidates.intersection(cycle['blockers']))
     if disputed:
         batch.setdefault('issue_supervision', {}).setdefault(str(cycle['id']), dict(
             blockers=disputed, tree=batch['checkpoint']['tree'], turns=[], status='pending'))

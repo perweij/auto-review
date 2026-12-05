@@ -182,6 +182,9 @@ candidate with the proposed patch. A historical regression additionally needs
 a passing reproduction on the cited baseline. Each recurring finding can bring
 up to four earlier controls into a new investigation. If the time budget runs
 out, the fixer receives the available results and a path to the missing cases.
+A blocking finding evidenced on both sides of a targeted repair can also
+trigger investigation when other verification is pending. The controller
+compares distinct candidate trees and still requires complete evidence for acceptance.
 The ordinary issue-discussion path handles product decisions.
 
 For newly planned issues, the independent plan reviewer looks for checks that
@@ -1557,7 +1560,8 @@ they never produce automatic acceptance.
 
 Automatic collection supports `python[3] -m unittest`, `python[3] -m pytest`,
 `pytest`, ordinary `make check/test/lint/verify` targets (including suffixes such
-as `check-backend`), `ruff check`, `ruff format --check` and `ty check`.
+as `check-backend`), `ruff check`, `ruff format --check` (both also accept
+`.`), `ty check`, and `pre-commit run pg_format --all-files --show-diff-on-failure`.
 Checks can use `uv run` with optional `--directory PATH` and `--no-sync`.
 For example, `uv run --directory tools/quality --no-sync pytest` selects the
 profile project for `tools/quality`, while `uv run ruff check` selects the
@@ -1575,7 +1579,7 @@ pipelines, arbitrary scripts, install commands and smoke commands are excluded.
 Missing dependencies are reported. Collection launches no paid providers.
 Checks run in the host or container environment in a disposable checkout.
 
-There are at most four commands and 30 minutes total per candidate and explicit
+There are at most six commands and 30 minutes total per candidate and explicit
 verification round, with 16 MiB of combined output per command. Existing active
 runtime limits and cancellation still apply. Each command is attempted once;
 failures, timeouts and interrupted executions are retained, not automatically

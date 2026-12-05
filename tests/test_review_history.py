@@ -110,6 +110,30 @@ class LedgerTest(unittest.TestCase):
         for value in (True, False, 0, -1, 2.0, '3', None):
             with self.subTest(value=value), self.assertRaises(ApiError):
                 history.controls({'max_repair_cycles': value})
+
+    def test_partial_evidence_triggers_investigation_only_after_targeted_source_change(self):
+        from pr_review import issue_supervision
+        self.batch['issue_recovery_version'] = 1
+        first = self.initial()
+        history.allocate(self.batch, first, ['fix'])
+        value = verdict([finding('F1', blocking=True), finding('F2', blocking=True)],
+                        lineage=[{'local_id': 'F1', 'prior_id': 'R1'}, {'local_id': 'F2', 'prior_id': None}],
+                        dispositions=[disposition()])
+        value['verification_blockers'] = [{'category': 'evidence', 'command': 'deployment'}]
+        second = self.ingest(value, 'tree1')
+        cycle = history.allocate(self.batch, second, ['fix'])
+        self.assertFalse(second['completed'])
+        self.assertEqual([], second['disputes'])
+        self.assertEqual('incomplete', history.ledger(self.batch)['cycles'][0]['status'])
+        issue_supervision.schedule(self.batch, cycle, dict(second, candidate=first['candidate']))
+        self.assertNotIn('issue_supervision', self.batch)
+        uncertain = dict(second['raw'], assessment='needs_input', questions=['Which outcome?'])
+        issue_supervision.schedule(self.batch, cycle, dict(second, raw=uncertain))
+        self.assertNotIn('issue_supervision', self.batch)
+        issue_supervision.schedule(self.batch, cycle, second)
+        self.assertEqual(['R1'], self.batch['issue_supervision']['2']['blockers'])
+        issue_supervision.schedule(self.batch, cycle, second)
+        self.assertEqual(1, len(self.batch['issue_supervision']))
         history.controls({'max_repair_cycles': 3, 'retry_review_adjudication': False})
         command = history.resume_command(12, 'github.com/org/repo', 'repair_limit',
                                          {'repair_cycles_used': 3, 'max_repair_cycles': 1})

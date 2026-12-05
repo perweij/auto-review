@@ -403,6 +403,14 @@ class VerificationRecoveryTest(ScriptedProviders, unittest.TestCase):
 
 
 class CommandSelectionTest(unittest.TestCase):
+    def test_explicit_project_lint_and_pg_format_checks(self):
+        prefix = 'uv run --no-sync '
+        checks = ['ruff check .', 'ruff format --check .', 'pre-commit run pg_format --all-files --show-diff-on-failure']
+        for check in checks:
+            self.assertEqual(check.split(), issue_verification.parse_command(prefix + check).tool_argv)
+        for check in ['ruff check . --fix', 'ruff format .', 'pre-commit run --all-files', 'pre-commit install']:
+            self.assertIsNone(issue_verification.parse_command(prefix + check))
+
     def test_required_checks_survive_unrelated_negative_sentence_in_same_paragraph(self):
         unittest_command = ('PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=lib:tests python3 -m unittest '
                             'test_slot_settings test_planning_review test_issues test_issue_settings test_api')
