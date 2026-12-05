@@ -56,7 +56,7 @@ elif 'assessment' in props and 'verification_blockers' in props:
                  findings=[], outcomes=[], case_results=[], questions=[], verification_blockers=[])
     keys = props['outcomes']['items']['properties']['item'].get('enum', [])
     value['outcomes'] = [dict(item=key, status='fixed', evidence='Scripted fixture implements multiplication and standard-library tests.') for key in keys]
-    for key in ('finding_lineage', 'previous_dispositions'):
+    for key in ('finding_lineage', 'previous_dispositions', 'regression_basis'):
         if key in props:
             value[key] = []
 if value is None:

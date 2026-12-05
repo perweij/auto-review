@@ -333,7 +333,7 @@ def report(session, state, batch, specification, feedback):
 
 
 def require_supported(batch):
-    if batch.get('issue_recovery_version') not in (None, 1):
+    if batch.get('issue_recovery_version') not in (None, 1, 2):
         raise ApiError('unsupported_session', 'Unsupported issue recovery version.')
     if (batch.get('execution_kind') != 'issue_harness'
             or any(t.get('status') != 'complete' for t in batch.get('tasks', []))):

@@ -1464,7 +1464,7 @@ def _execute(session, state, request):
                                  harness_before=copy.deepcopy(snapshot))
                     review_history.initialize(batch, request)
                     choice = batch["settings"].get("recovery", {})
-                    batch.update(issue_recovery_version=1, supervisor_choice=copy.deepcopy(
+                    batch.update(issue_recovery_version=2, supervisor_choice=copy.deepcopy(
                         choice if choice and not choice.get("inherited") else batch["settings"]["fix"]))
                 from .environment import capture
                 capture(batch, session.repo.project)

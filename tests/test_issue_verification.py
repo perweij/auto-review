@@ -184,6 +184,55 @@ class VerificationRecoveryTest(ScriptedProviders, unittest.TestCase):
         self.assertFalse((Path(state['worktree']) / 'marker').exists())
         self.assertFalse(batch.get('verification_runs'))
 
+    def test_requirement_reproduction_uses_candidate_and_replays_earlier_control(self):
+        from pr_review import issue_supervision
+        state, batch = self.pending()
+        spec = {'body': 'The marker file must exist.'}
+        probe = dict(name='marker', covers=['R1'], reference='plan', quote=spec['body'],
+                     argv=['test', '-f', 'marker'], stdin='', predicts_pass=False)
+        prior = dict(probe, name='existing repository', argv=['test', '-d', '.git'])
+        proposal = dict(action='experiment', hypothesis='Missing marker', focus='Add marker',
+                        comparisons=[], probes=[probe], patch='diff --git a/marker b/marker\nnew file mode 100644\n'
+                        '--- /dev/null\n+++ b/marker\n@@ -0,0 +1 @@\n+done\n')
+        tree = batch['checkpoint']['tree']
+        episode = dict(tree=tree, blockers=['R1'], status='pending', turns=[])
+        batch.update(issue_supervision={'1': dict(turns=[dict(proposal={'probes': [prior]},
+                     receipts=[dict(probe=0, variant='before', status='pass')])]), '2': episode},
+                     supervisor_choice=batch['settings']['fix'])
+        batch['review_history'].update(cycles=[{'id': 2}], findings={
+            'R1': {'observations': [{'finding': {'evidence': 'Missing marker'}}]}})
+        with patch('pr_review.owner_experiments.investigate', return_value=proposal) as model:
+            guidance = issue_supervision.guidance(self.session, state, batch, spec)
+            self.assertIn('Controller replay improved', guidance[0])
+            self.assertEqual(guidance, issue_supervision.guidance(self.session, state, batch, spec))
+            self.assertEqual(1, model.call_count)
+        turn, = episode['turns']
+        self.assertEqual({}, turn['citations'])
+        self.assertEqual(['fail', 'pass', 'pass', 'pass'], [r['status'] for r in turn['receipts']])
+        turn['receipts'][0]['status'] = 'pass'
+        turn['receipts'][2]['status'] = 'fail'
+        self.assertFalse(issue_supervision.demonstrated(turn, ['R1']))
+
+    def test_exhausted_investigation_hands_unexecuted_case_to_fixer(self):
+        from pr_review import issue_supervision
+        state, batch = self.pending()
+        spec = {'body': 'Keep the earlier case working.'}
+        probe = dict(name='earlier case', covers=['R1'], reference='plan', quote=spec['body'],
+                     argv=['test', '-f', 'marker'], stdin='', predicts_pass=False)
+        episode = dict(tree=batch['checkpoint']['tree'], blockers=['R1'], turns=[], status='pending')
+        batch.update(issue_supervision={'1': dict(turns=[dict(controls=[probe],
+                     receipts=[dict(probe=0, variant='before', status='fail')])]), '2': episode},
+                     supervisor_choice=batch['settings']['fix'])
+        batch['settings']['recovery_limit_seconds'] = 0
+        batch['review_history'].update(cycles=[{'id': 2}], findings={
+            'R1': {'observations': [{'finding': {'evidence': 'Earlier input lost'}}]}})
+        with patch('pr_review.owner_experiments.investigate', side_effect=AssertionError('budget expired')):
+            guidance, = issue_supervision.guidance(self.session, state, batch, spec)
+        self.assertIn('earlier case before=unexecuted after=unexecuted', guidance)
+        self.assertIn('Continue the allocated repair', guidance)
+        path = self.session.path / 'issue-supervision' / batch['id'] / '2/1/probe-evidence.json'
+        self.assertEqual([probe], json.loads(path.read_text())['probes'])
+
     def test_concurrent_source_edit_during_preview_discards_result_without_adoption(self):
         from pr_review import issue_candidate
         state, batch = self.pending()

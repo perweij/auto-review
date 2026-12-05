@@ -61,6 +61,20 @@ def base_value(value):
     return {k: v for k, v in value.items() if k not in FIELDS}
 
 
+def validate_regressions(value, baseline):
+    seen = set()
+    blocking = {f['id'] for f in value['findings'] if f['blocking']}
+    rows = value.get('regression_basis')
+    if not isinstance(rows, list):
+        invalid('regression_basis must be an array.')
+    for row in rows:
+        if (not isinstance(row, dict) or set(row) != {'blocker', 'reference', 'source', 'scenario', 'impact', 'reproducer'}
+                or row['reference'] != baseline or not all(isinstance(v, str) and v.strip() for v in row.values())
+                or row['blocker'] not in blocking or row['blocker'] in seen):
+            invalid('Historical comparisons need a unique blocking finding, pinned baseline and evidence.')
+        seen.add(row['blocker'])
+
+
 def invalid(message):
     raise ApiError('invalid_result', 'Review lineage: ' + message)
 
@@ -147,7 +161,8 @@ def ingest(batch, value, frozen, candidate, artifact, input_key):
             entry['survived_cycles'] = []
         entry.update(status='open' if finding['blocking'] else decisions.get(key, {}).get('status', entry.get('status') if entry.get('status') in ('resolved', 'rejected') else 'resolved'),
                      blocking=finding['blocking'])
-        entry['observations'].append({'round': identity, 'candidate': copy.deepcopy(candidate), 'cycle': cycle_id,
+        basis = next((row for row in value.get('regression_basis', []) if row['blocker'] == finding['id']), None)
+        entry['observations'].append({**({'regression_basis': basis} if basis else {}), 'round': identity, 'candidate': copy.deepcopy(candidate), 'cycle': cycle_id,
                                       'finding': copy.deepcopy(finding)})
         if (finding['blocking'] and cycle and complete and key in cycle['blockers']
                 and cycle_id not in entry['survived_cycles']):

@@ -91,7 +91,7 @@ def planning_identity(facts, state, feedback, configuration, *, legacy=False, co
     identity += [facts['base'], planning_policy_digest()]
     if configuration.get('planning_review'):
         from .planning_review import policy_digest
-        identity.append(policy_digest())
+        identity.append(policy_digest(state.get('planning_review_version', 1)))
     if state.get('planning_rerun'):
         identity.append(state['planning_rerun']['id'])
     if state.get('reassessment_generation'):
@@ -161,7 +161,8 @@ class Workflow:
             self.state = {'kind': 'issue', 'format_version': 1, 'sequence': 0, 'id': uuid.uuid4().hex,
                           'issue': number, 'repository': repo.identity, 'forge_project': repo.project.saved(), 'git_common_dir': str(repo.common),
                           'forge_account': facts.get('forge_account'), 'viewer': facts['viewer'], 'phase': 'intake', 'actions': {}, 'allowed_heads': [],
-                          'title': facts['issue']['title'], 'created_at': now(), 'budget_scope': 'planning-and-execution', 'execution_trace_version': 2}
+                          'title': facts['issue']['title'], 'created_at': now(), 'budget_scope': 'planning-and-execution', 'execution_trace_version': 2,
+                          'planning_review_version': 2}
         from .forge import restore, check_account
         if facts.get('forge_account'):
             check_account(self.state.get('forge_account'), facts['forge_account'], self.state['viewer'])
@@ -360,6 +361,8 @@ class Workflow:
                     context = copy.deepcopy(state['assessment_context'])
             before = self.repo.git('rev-parse', 'HEAD', cwd=path).stdout.strip()
             configuration = {**state['configuration']}
+            if configuration.get('planning_review'):
+                configuration['_planning_review_version'] = state.get('planning_review_version', 1)
             rerun = state.get('planning_rerun')
             if rerun and rerun['status'] == 'pending':
                 configuration['_planning_rerun'] = rerun

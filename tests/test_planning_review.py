@@ -65,6 +65,39 @@ class PlanningReviewTest(unittest.TestCase):
         self.assess()
         self.assertEqual(3, len(self.calls))
 
+    def test_versioned_review_challenges_false_confidence_without_extra_call(self):
+        self.config['_planning_review_version'] = 2
+        self.assess()
+        self.assertEqual(['draft', 'review', 'synthesis'], [stage for stage, _, _ in self.calls])
+        prompts = [p.read_text() for p in (self.root/'assessments').rglob('prompt.txt')]
+        self.assertEqual(1, sum('How could the proposed checks pass' in p for p in prompts))
+        self.assertEqual(1, sum('Incorporate accepted verification gaps' in p for p in prompts))
+        self.assertEqual(planning.policy_digest(), planning.policy_digest(1))
+        self.assertNotEqual(planning.policy_digest(), planning.policy_digest(2))
+
+    def test_accepted_false_confidence_point_reaches_verification(self):
+        self.config['_planning_review_version'] = 2
+        self.assessment.update(decision='plan', acceptance=['The fixture returns a search hit.'],
+            plan='## Outcome\nRetrieve the full rule.\n## Scope\nThe local index.\n'
+                 '## Approach\nRead the indexed text.\n## Acceptance scenarios\nQuery the example.\n'
+                 '## Verification\nCheck that the fixture returns a hit.')
+        point = dict(id='R1', kind='technical', concern='A hit can omit the rule',
+                     evidence='The full rule must be searchable', consequence='Readers lose the threshold',
+                     recommendation='Assert the complete rule in the stored passage')
+        def respond(args, **kwargs):
+            result = self.run_model(args, **kwargs)
+            if kwargs['stage'] == 'planning-review':
+                result.value['points'] = [point]
+            elif kwargs['stage'] == 'planning-synthesis':
+                self.assertIn(point['recommendation'], kwargs['input_bytes'].decode())
+                result.value['acceptance'] = [point['recommendation']]
+                result.value['review_dispositions'] = [dict(id='R1', status='accepted', reason='Check stored text')]
+            return result
+        with patch('pr_review.planning_review.run', side_effect=respond):
+            result = self.assess()
+        self.assertEqual([point['recommendation']], result['acceptance'])
+        self.assertEqual(3, len(self.calls))
+
     def test_economical_stage_choices_and_inherited_synthesis(self):
         self.config = cli_settings.resolve({'economical': True}, issue=True)
         result = self.assess()

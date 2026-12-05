@@ -177,7 +177,16 @@ When adjudication upholds a recurring blocker, the next allocated repair can
 start with a technical investigation. The supervisor uses the saved recovery
 model when explicitly configured, otherwise the issue fix model. Its experiments
 run in disposable checkouts. The execution report shows their outcomes and time.
+For a requirement in the approved plan, the controller compares the current
+candidate with the proposed patch. A historical regression additionally needs
+a passing reproduction on the cited baseline. Each recurring finding can bring
+up to four earlier controls into a new investigation. If the time budget runs
+out, the fixer receives the available results and a path to the missing cases.
 The ordinary issue-discussion path handles product decisions.
+
+For newly planned issues, the independent plan reviewer looks for checks that
+could pass while the requested outcome is still broken. Accepted gaps become
+acceptance scenarios or verification steps during synthesis.
 
 ## Automatic reviews
 

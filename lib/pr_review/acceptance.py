@@ -449,7 +449,7 @@ class IssueAdapter(AcceptanceAdapter):
         if not review_engine.slot_of(run, stage) and self.controller_references:
             result['controller_verification'] = self.controller_references
         if not review_engine.slot_of(run, stage) and self.history_versioned:
-            result['review_history_validator'] = 'issue-history/1'
+            result['review_history_validator'] = 'issue-history/2' if self.batch.get('issue_recovery_version') == 2 else 'issue-history/1'
         if not review_engine.slot_of(run, stage) and self.evidence_versioned:
             result['validator'] = 'acceptance/issue-acceptance/3'
             result['test_evidence'] = self.evidence_references
@@ -483,11 +483,22 @@ class IssueAdapter(AcceptanceAdapter):
 
         if self.history_versioned:
             path = run.path / 'prompts/synthesis-prompt.txt'
-            atomic_bytes(path, path.read_bytes() + b'\n' + prompt('acceptance-issue-history.txt').encode())
+            instructions = prompt('acceptance-issue-history.txt')
+            if self.batch.get('issue_recovery_version') == 2:
+                instructions += (
+                    '\nList only observed historical regressions in regression_basis. Use the local blocking finding ID, '
+                    f'pinned baseline {self.batch["baseline"]}, source evidence, scenario, impact and reproducer. '
+                    'Use an empty list for new requirements or when no comparison is evidenced.')
+            atomic_bytes(path, path.read_bytes() + b'\n' + instructions.encode())
 
     def synthesis_schema(self, run):
         schema = super().synthesis_schema(run)
         if self.history_versioned:
+            if self.batch.get('issue_recovery_version') == 2:
+                fields = {k: {'type': 'string'} for k in ('blocker', 'reference', 'source', 'scenario', 'impact', 'reproducer')}
+                schema['properties']['regression_basis'] = {'type': 'array', 'items': {'type': 'object',
+                    'properties': fields, 'required': list(fields), 'additionalProperties': False}}
+                schema['required'].append('regression_basis')
             schema['properties'].update(review_history.schema_fields())
             schema['required'].extend(sorted(review_history.FIELDS))
         if self.evidence_versioned:
@@ -498,9 +509,14 @@ class IssueAdapter(AcceptanceAdapter):
 
     def validate(self, run, value, *, new):
         self.verify_evidence()
-        validate_acceptance(review_history.base_value(value) if self.history_versioned and isinstance(value, dict) else value,
-                            keys=self.keys(), exact_outcomes=self.exact_outcomes, cases=self.cases(),
+        base = review_history.base_value(value) if self.history_versioned and isinstance(value, dict) else value
+        explicit_regressions = self.history_versioned and self.batch.get('issue_recovery_version') == 2
+        if explicit_regressions and isinstance(base, dict):
+            base.pop('regression_basis', None)
+        validate_acceptance(base, keys=self.keys(), exact_outcomes=self.exact_outcomes, cases=self.cases(),
                             tree=run.candidate['tree'], sources=self.sources(run), issue_categories=True)
+        if explicit_regressions:
+            review_history.validate_regressions(value, self.batch['baseline'])
         if value.get('assessment') == 'passed':
             failures = [r for r in self.controller_index if r['candidate']['tree'] == self.batch['checkpoint']['tree']
                         and r.get('epoch') == self.batch.get('review_reruns', {}).get('synthesis')
@@ -954,6 +970,8 @@ def adjudicate(session, state, batch, specification, record):
         review_workspace.verify_live(run, 'after')
         projected = review_history.base_value(record['raw'])
         projected = copy.deepcopy(projected)
+        if batch.get('issue_recovery_version') == 2:
+            projected.pop('regression_basis', None)
         unresolved = []
         for decision in value['decisions']:
             key = decision['finding_id']
