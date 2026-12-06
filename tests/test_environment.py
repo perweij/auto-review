@@ -79,7 +79,8 @@ class VerificationEnvironmentTest(unittest.TestCase):
             script = bindir / tool
             script.write_text(f'#!/bin/sh\nprintf "{tool}|%s|%s|%s\\n" "$HOME" "$XDG_RUNTIME_DIR" "$*"\n')
             script.chmod(0o755)
-        self.env.update(PATH=str(bindir), HOME='/home/controller test', XDG_RUNTIME_DIR='/run/user/4242')
+        self.env.update(PATH=str(bindir), HOME=str(self.root / 'reviewer-home'),
+                        XDG_RUNTIME_DIR=str(self.root / 'reviewer-runtime'))
         self.spec.pop('prefix')
 
     def launch(self, *argv):
@@ -88,8 +89,11 @@ class VerificationEnvironmentTest(unittest.TestCase):
 
     def test_podman_provides_docker_with_controller_container_state(self):
         self.container_bin('podman')
-        report = self.prepare()
+        with patch.dict(os.environ, HOME='/home/controller test', XDG_RUNTIME_DIR='/run/user/4242'):
+            report = self.prepare()
         self.assertEqual(report['container_cli']['docker'], 'podman')
+        self.assertEqual(self.launch(sys.executable, '-c', 'import os; print(os.environ["HOME"])'),
+                         str(self.root / 'private/home'))
         self.assertEqual(self.launch('docker', 'run', '--rm', 'image'),
                          'podman|/home/controller test|/run/user/4242|run --rm image')
         self.assertEqual(json.loads((self.root / 'logs/report.json').read_text())['container_cli'],
