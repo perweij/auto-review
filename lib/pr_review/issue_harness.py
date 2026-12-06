@@ -362,6 +362,19 @@ def require_engine(batch):
     batch['review_engine'] = 1
 
 
+def incomplete_review_of_checkpoint(batch, tree):
+    """Recognize a previously submitted tree without disturbing a saved repair decision."""
+    history = batch.get('review_history', {})
+    rounds = history.get('rounds', [])
+    if not rounds or batch.get('review_stop') or batch.get('review_decision'):
+        return False
+    latest = rounds[-1]
+    candidate = latest.get('candidate', {})
+    return (latest.get('completed') is False and latest.get('id') == batch.get('review_round')
+            and latest.get('cycle') == len(history.get('cycles', []))
+            and candidate.get('tree') == tree and candidate.get('baseline') == batch['baseline'])
+
+
 def resume(batch, request, snapshot, identity):
     """Shared guards checked HEAD, index and Git identity; retain the saved phase."""
     if request.get('skip') or request.get('replan') or request.get('verify_only'):
@@ -369,7 +382,8 @@ def resume(batch, request, snapshot, identity):
     changed = snapshot['tree'] != batch['checkpoint']['tree']
     if changed and not request.get('adopt'):
         raise ApiError('worktree_changed', 'Inspect partial/manual changes, then explicitly adopt and reverify.')
-    if changed or batch.get('integrity_failure') or batch.get('git_admin', identity) != identity:
+    integrity_changed = batch.get('integrity_failure') or batch.get('git_admin', identity) != identity
+    if changed or integrity_changed:
         batch['harness_phase'] = 'implement'
     if request.get('adopt'):
         batch.update(checkpoint=snapshot, git_admin=identity)
@@ -377,9 +391,23 @@ def resume(batch, request, snapshot, identity):
         for attempt in batch['attempts']:
             if attempt.get('status') in ('failed', 'interrupted'):
                 attempt.setdefault('adopted_at', now())
-    # Source changes invalidate the candidate awaiting review.
-    if (batch.get('harness_phase') == 'review' and
-            batch.get('harness_candidate_tree') != snapshot['tree']):
+    tree = snapshot['tree']
+    if batch.get('harness_candidate_tree') == tree:
+        return
+    # An operator can submit a manual repair at the allowance boundary. Older
+    # batches retained the previous implementer's report even after reviewing
+    # the adopted tree. Never attribute that report's checks to the new tree.
+    submitted = (changed and request.get('adopt')
+                 and batch.get('review_stop', {}).get('code') == 'repair_limit')
+    phase = batch.get('harness_phase')
+    historical = (not changed and (phase == 'review' or (request.get('adopt') and phase == 'implement'))
+                  and incomplete_review_of_checkpoint(batch, tree))
+    if (not integrity_changed and batch.get('harness_candidate', {}).get('status') == 'ready'
+            and (submitted or historical)):
+        batch.update(harness_phase='review', harness_candidate_tree=tree, harness_candidate={
+            'status': 'ready', 'summary': 'Operator-adopted source submitted for independent review.',
+            'checks': [], 'findings': [], 'questions': []})
+    elif batch.get('harness_phase') == 'review':
         batch['harness_phase'] = 'implement'
 
 

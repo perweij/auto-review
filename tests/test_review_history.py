@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 from engine_fixture import ScriptedProviders, finding
 import test_issue_engine
-from pr_review import acceptance, review_history as history, owner_git
+from pr_review import acceptance, issue_harness, review_history as history, owner_git
 from pr_review.common import ApiError
 
 
@@ -208,6 +208,55 @@ class ContinuityEngineTest(ScriptedProviders, unittest.TestCase):
         self.assertEqual(5, len(self.turns))
         self.assertEqual(5, self.counts()['synthesis'])
         self.assertEqual(4, len(history.ledger(self.last())['cycles']))
+
+    def test_adopted_repair_resumes_in_review_with_its_own_candidate_identity(self):
+        self.blockers()
+        with self.assertRaises(ApiError) as limit:
+            self.start(max_repair_cycles=1)
+        self.assertEqual('repair_limit', limit.exception.code)
+        batch = self.last()
+        identifier = batch['id']
+        original_tree = batch['harness_candidate_tree']
+        (Path(self.state['worktree']) / 'implementation.txt').write_text('operator repair\n')
+        self.verdict('incomplete', summary='Verification was interrupted')
+        with patch('pr_review.issue_harness.invoke', side_effect=AssertionError('unexpected implementation')):
+            with self.assertRaises(ApiError) as stopped:
+                self.f.start(batch=identifier, adopt=True)
+            self.assertEqual('review_incomplete', stopped.exception.code)
+            adopted = self.last()
+            self.assertNotEqual(original_tree, adopted['checkpoint']['tree'])
+            self.assertEqual(adopted['checkpoint']['tree'], adopted['harness_candidate_tree'])
+            self.assertEqual([], adopted['harness_candidate']['checks'])
+            self.assertNotIn('final_tree', adopted)
+            self.verdict('passed')
+            self.f.start(batch=identifier)
+        final = self.last()
+        self.assertEqual(adopted['checkpoint']['tree'], final['final_tree'])
+        self.assertEqual('ready', final['status'])
+        self.assertEqual(1, len(final['review_history']['cycles']))
+
+    def test_resume_older_adoption_keeps_its_review_and_respects_new_repair_allocations(self):
+        snapshot = {'tree': 'adopted'}
+        batch = {'attempts': [], 'baseline': 'base', 'checkpoint': snapshot, 'review_round': 'round',
+                 'harness_candidate_tree': 'original', 'harness_phase': 'review',
+                 'harness_candidate': {'status': 'ready', 'checks': ['previous implementation check']},
+                 'review_history': {'cycles': [{'id': 1}], 'rounds': [
+                     {'id': 'round', 'cycle': 1, 'candidate': dict(snapshot, baseline='base'), 'completed': False}]}}
+        for phase, adopt, cycles, expected in [('review', False, 1, 'review'), ('implement', False, 1, 'implement'),
+                                               ('implement', True, 1, 'review'), ('implement', True, 2, 'implement')]:
+            with self.subTest(phase=phase, adopt=adopt, cycles=cycles):
+                saved = copy.deepcopy(batch)
+                saved['harness_phase'] = phase
+                if cycles == 2:
+                    saved['review_history']['cycles'].append({'id': 2, 'origin': 'round'})
+                issue_harness.resume(saved, {'adopt': adopt}, snapshot, {})
+                self.assertEqual(expected, saved['harness_phase'])
+                if expected == 'review':
+                    self.assertEqual('adopted', saved['harness_candidate_tree'])
+                    self.assertEqual([], saved['harness_candidate']['checks'])
+                else:
+                    self.assertEqual('original', saved['harness_candidate_tree'])
+                self.assertNotIn('harness_review', saved)
 
     def test_regeneration_cannot_bypass_repair_limit(self):
         self.blockers()
