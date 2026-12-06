@@ -176,7 +176,9 @@ def prepare(profile, project, checkout, private, logs, stage_env, *, remaining=N
         uv_dirs = Counter(Path(spec['directory']) for spec in profile['projects'].values() if 'uv_sync' in spec)
     home = private / 'home'
     home.mkdir()
-    path, containers = container_cli(_safe_path(stage_env['PATH']), stage_env, private / 'container-bin')
+    # Review stages have already replaced HOME and XDG_RUNTIME_DIR. Only
+    # Podman uses the controller's paths; check commands keep the private home.
+    path, containers = container_cli(_safe_path(stage_env['PATH']), os.environ, private / 'container-bin')
     if containers:
         report['container_cli'] = containers
     base = dict(HOME=str(home), PATH=path, TMPDIR=str(private),
