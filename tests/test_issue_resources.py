@@ -91,6 +91,18 @@ class QuotaTest(unittest.TestCase):
             with self.assertRaisesRegex(ApiError, 'threshold'): resources.quota(record)
         self.assertEqual(5, record['quota_consumed']['codex:weekly'])
 
+    def test_reserve_uses_current_reading_when_reset_time_changes(self):
+        record = {'providers': ['codex'], 'min_weekly_quota_remaining': 50,
+                  'quota_baselines': {'codex:weekly': {'used': 31, 'reset': 100}}}
+        readings = [{'weekly': {'used': 31, 'reset': 101}},
+                    {'weekly': {'used': 50, 'reset': 102}}]
+        with patch('pr_review.issue_quota.read_codex', side_effect=readings):
+            resources.quota(record)
+            self.assertEqual([], record['quota_unavailable'])
+            record.pop('quota_polled')
+            with self.assertRaisesRegex(ApiError, 'threshold'):
+                resources.quota(record)
+
     def test_reset_does_not_refund_allowance_and_uses_fallback(self):
         record = {'providers': ['codex'], 'quota_baselines': {'codex:weekly': {'used': 40, 'reset': 100}},
                   'quota_consumed': {'codex:weekly': 4}, 'max_weekly_quota_use': 5, 'max_runtime': 100}

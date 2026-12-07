@@ -144,8 +144,8 @@ def quota(record):
             old = record['quota_baselines'].get(key)
             record['quota_baselines'][key] = reading
             if old and old['reset'] != reading['reset']:
+                # The gap affects cumulative use. The current reserve is still observable.
                 record.setdefault('quota_unknown', []).append(key + ' reset gap')
-                missing.append(key + ' reset gap')
             elif old:
                 totals = record.setdefault('quota_consumed', {})
                 totals[key] = totals.get(key, 0) + max(0, reading['used'] - old['used'])
