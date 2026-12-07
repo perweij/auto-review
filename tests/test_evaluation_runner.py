@@ -8,6 +8,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'lib'))
@@ -423,9 +424,10 @@ class ExecutionTest(unittest.TestCase):
     def test_prompts_differ_only_by_the_handed_specification_location(self):
         prompts = {}
         document = specification.render('SECRET-SPEC-TEXT ✓', ['Works'])
-        for arm in ('control', 'strengthened'):
+        for arm, date in [('control', '2020-01-01T00:00:00Z'), ('strengthened', '2020-01-02T00:00:00Z')]:
             provider = Provider([report()], [verdict()])
-            self.run_for(arm, 'economical', provider, planning=self.planning('list-limit', document))
+            with patch.dict('os.environ', GIT_AUTHOR_DATE=date, GIT_COMMITTER_DATE=date):
+                self.run_for(arm, 'economical', provider, planning=self.planning('list-limit', document))
             prompts[arm] = re.sub(r'/[^"]*/revision-1\.md', '<FILE>', re.sub(r'/[^"]*/repo', '<REPO>', provider.calls[0]['prompt']))
             prompts[arm] = re.sub(r'/[^"]*scratch', '<SCRATCH>', prompts[arm])
         self.assertEqual(prompts['control'], prompts['strengthened'])

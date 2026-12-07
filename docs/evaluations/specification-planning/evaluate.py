@@ -354,7 +354,9 @@ def baseline_checkout(manifest, destination):
     if Path(destination).exists():
         shutil.rmtree(destination)
     shutil.copytree(HERE / manifest['fixture']['path'], destination, ignore=shutil.ignore_patterns('__pycache__'))
-    env = {**os.environ, 'GIT_AUTHOR_NAME': 'Eval', 'GIT_AUTHOR_EMAIL': 'eval@example.com',
+    # The baseline commit ID is a model input in both arms of the experiment.
+    env = {**os.environ, 'GIT_AUTHOR_DATE': '2000-01-01T00:00:00Z', 'GIT_COMMITTER_DATE': '2000-01-01T00:00:00Z',
+           'GIT_AUTHOR_NAME': 'Eval', 'GIT_AUTHOR_EMAIL': 'eval@example.com',
            'GIT_COMMITTER_NAME': 'Eval', 'GIT_COMMITTER_EMAIL': 'eval@example.com', 'GIT_CONFIG_GLOBAL': '/dev/null'}
     for args in (['init', '-q', '-b', 'main'], ['add', '-A'], ['commit', '-q', '-m', 'baseline']):
         subprocess.run(['git', *args], cwd=destination, check=True, env=env, capture_output=True)
