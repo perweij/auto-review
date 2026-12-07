@@ -135,7 +135,7 @@ def quota(record):
     missing = []
     for provider in record.get('providers', []):
         remaining = max(0, record.get('max_runtime', float('inf')) - record.get('active_seconds', 0))
-        windows = issue_quota.read_codex(timeout=min(10, remaining)) if provider == 'codex' else None
+        windows = issue_quota.read_codex_with_retries(remaining) if provider == 'codex' else None
         if not windows:
             missing.append(provider)
             continue

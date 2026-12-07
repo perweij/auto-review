@@ -1643,7 +1643,9 @@ before unmonitored model work. Codex weekly telemetry uses local app-server
 account/rateLimits/read without model turns; Claude weekly telemetry is presently
 unavailable in this adapter. No private endpoint or extracted credential is used.
 
-Quota polling is at most once per minute. Provider reporting delays and requests
+The guard schedules one quota check per minute. If a Codex reading is missing,
+it tries up to two more times, three seconds apart, within the remaining runtime.
+A reading at the configured limit stops work immediately. Provider reporting delays and requests
 already in flight can overshoot a threshold. Tokens are not converted into quota
 percentages. Neither percentage monitoring nor a runtime limit guarantees an exact
 subscription spend. With `--json`, human progress stays on stderr and stdout has

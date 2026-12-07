@@ -37,6 +37,43 @@ class RuntimeTest(unittest.TestCase):
 
 
 class QuotaTest(unittest.TestCase):
+    def test_transient_codex_read_recovers_and_honors_the_floor(self):
+        for used in (31, 50):
+            with self.subTest(used=used):
+                record = {'providers': ['codex'], 'min_weekly_quota_remaining': 50, 'quota_baselines': {}}
+                windows = {'weekly': {'used': used, 'reset': 100}}
+                with patch('pr_review.issue_quota.read_codex', side_effect=[None, None, windows]) as read, \
+                        patch('pr_review.issue_quota.time.sleep') as sleep:
+                    if used == 50:
+                        with self.assertRaisesRegex(ApiError, 'threshold'):
+                            resources.quota(record)
+                    else:
+                        resources.quota(record)
+                    self.assertEqual(3, read.call_count)
+                    self.assertEqual([3, 3], [call.args[0] for call in sleep.call_args_list])
+                    self.assertEqual(windows['weekly'], record['quota_baselines']['codex:weekly'])
+
+    def test_persistent_misses_stop_after_bounded_retries(self):
+        record = {'providers': ['codex'], 'min_weekly_quota_remaining': 50, 'quota_baselines': {}}
+        with patch('pr_review.issue_quota.read_codex', return_value=None) as read, \
+                patch('pr_review.issue_quota.time.sleep') as sleep:
+            with self.assertRaisesRegex(ApiError, 'monitoring unavailable'):
+                resources.quota(record)
+            self.assertEqual(3, read.call_count)
+            self.assertEqual(2, sleep.call_count)
+            self.assertEqual({}, record['quota_baselines'])
+
+    def test_short_remaining_runtime_does_not_start_a_retry(self):
+        record = {'providers': ['codex'], 'min_weekly_quota_remaining': 50, 'quota_baselines': {},
+                  'max_runtime': 10, 'active_seconds': 9}
+        with patch('pr_review.issue_quota.read_codex', return_value=None) as read, \
+                patch('pr_review.issue_quota.time.sleep') as sleep:
+            resources.quota(record)
+            self.assertEqual(1, read.call_count)
+            self.assertLessEqual(read.call_args.kwargs['timeout'], 1)
+            sleep.assert_not_called()
+            self.assertEqual(['codex'], record['quota_unavailable'])
+
     def test_missing_telemetry_requires_explicit_runtime_fallback(self):
         record = {'providers': ['claude'], 'min_weekly_quota_remaining': 20}
         with self.assertRaises(ApiError): resources.quota(record)

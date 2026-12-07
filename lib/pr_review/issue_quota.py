@@ -4,7 +4,29 @@ import selectors
 import shutil
 import subprocess
 import time
-from .processes import stop_group
+from .events import emit
+from .processes import shared_cancellation, stop_group
+
+
+def read_codex_with_retries(remaining_runtime):
+    """Retry missing telemetry within the caller's remaining runtime."""
+    deadline = time.monotonic() + remaining_runtime
+    with shared_cancellation() as cancellation:
+        for attempt in range(3):
+            cancellation.check()
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            windows = read_codex(timeout=min(10, remaining))
+            cancellation.check()
+            if windows:
+                return windows
+            if attempt < 2 and deadline - time.monotonic() > 3:
+                emit('progress', message=f'Codex weekly quota unavailable; retrying in 3s (attempt {attempt + 2}/3).')
+                time.sleep(3)
+            else:
+                break
+    return None
 
 
 def read_codex(timeout=10):
