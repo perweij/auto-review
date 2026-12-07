@@ -88,10 +88,11 @@ def planning_identity(facts, state, feedback, configuration, *, legacy=False, co
     identity = [input_digest(facts, state), feedback]
     if legacy or configured:
         identity.append(configuration if legacy else configuration_identity(configuration))
-    identity += [facts['base'], planning_policy_digest()]
+    version = state.get('planning_review_version', 1)
+    identity += [facts['base'], planning_policy_digest(1 if configuration.get('planning_review') else version)]
     if configuration.get('planning_review'):
         from .planning_review import policy_digest
-        identity.append(policy_digest(state.get('planning_review_version', 1)))
+        identity.append(policy_digest(version))
     if state.get('planning_rerun'):
         identity.append(state['planning_rerun']['id'])
     if state.get('reassessment_generation'):
@@ -162,7 +163,7 @@ class Workflow:
                           'issue': number, 'repository': repo.identity, 'forge_project': repo.project.saved(), 'git_common_dir': str(repo.common),
                           'forge_account': facts.get('forge_account'), 'viewer': facts['viewer'], 'phase': 'intake', 'actions': {}, 'allowed_heads': [],
                           'title': facts['issue']['title'], 'created_at': now(), 'budget_scope': 'planning-and-execution', 'execution_trace_version': 2,
-                          'planning_review_version': 2}
+                          'planning_review_version': 3}
         from .forge import restore, check_account
         if facts.get('forge_account'):
             check_account(self.state.get('forge_account'), facts['forge_account'], self.state['viewer'])
@@ -352,6 +353,10 @@ class Workflow:
                     self.save()
             context = {'issue': facts['issue'], 'comments': semantic_comments(facts['comments'], state), 'previous_plan': state.get('plan'),
                        'execution_blockers': state.get('execution_blockers', []), 'pr_feedback': feedback}
+            previous = state.get('assessment') or {}
+            if state.get('planning_review_version', 1) >= 3 and previous.get('decision') == 'questions':
+                # Our published questions are excluded from semantic comments. Keep their meaning for replies.
+                context['previous_questions'] = previous['questions']
             scope_identity = digest([input_digest(facts, state), feedback, facts['base']])
             intent = state.get('planning_rerun')
             if intent and intent.get('status') == 'pending':
@@ -361,8 +366,11 @@ class Workflow:
                     context = copy.deepcopy(state['assessment_context'])
             before = self.repo.git('rev-parse', 'HEAD', cwd=path).stdout.strip()
             configuration = {**state['configuration']}
-            if configuration.get('planning_review'):
-                configuration['_planning_review_version'] = state.get('planning_review_version', 1)
+            configuration['_planning_review_version'] = state.get('planning_review_version', 1)
+            # Use durable intake evidence so an interrupted first assessment can resume.
+            # Keep this flag out of planning_identity: saving an assessment must not trigger another.
+            configuration['_initial_planning'] = not (previous or state.get('plan') or state.get('pr')
+                or facts.get('pr') or state.get('owner') or state.get('execution_blockers'))
             rerun = state.get('planning_rerun')
             if rerun and rerun['status'] == 'pending':
                 configuration['_planning_rerun'] = rerun

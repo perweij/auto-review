@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
-from pr_review import planning_review as planning, cli_settings
+from pr_review import planning_review as planning, cli_settings, issue_planning
 from pr_review.common import ApiError, git
 
 
@@ -98,6 +98,59 @@ class PlanningReviewTest(unittest.TestCase):
         self.assertEqual([point['recommendation']], result['acceptance'])
         self.assertEqual(3, len(self.calls))
 
+    def test_delivery_scope_review_uses_existing_question_and_stage_cache(self):
+        self.config['_planning_review_version'] = 2
+        self.assess()
+        self.config.update(_planning_review_version=3, _initial_planning=True)
+        question = ('Keep export and retention together, or deliver export first (round-trip a record), '
+                    'then retention (expire an exported record)? Separate releases let operators use export sooner.')
+        point = dict(id='P1', kind='product', concern='Two separate operator outcomes',
+                     evidence='Export works before retention is enabled.', consequence='Export can ship earlier.',
+                     recommendation=question)
+        def respond(args, **kwargs):
+            result = self.run_model(args, **kwargs)
+            prompt = kwargs['input_bytes'].decode()
+            if kwargs['stage'] == 'planning-review':
+                self.assertIn(issue_planning.DELIVERY_REVIEW, prompt)
+                result.value['points'] = [point]
+            elif kwargs['stage'] == 'planning-synthesis':
+                self.assertIn(issue_planning.DELIVERY_CHOICE, prompt)
+                self.assertIn(question, prompt)
+                result.value.update(decision='questions', questions=[question],
+                    decisions=[dict(topic='Delivery scope', kind='product', status='unresolved', detail=question)],
+                    review_dispositions=[dict(id='P1', status='unresolved', reason='Owner selects release scope.')])
+            return result
+        with patch('pr_review.planning_review.run', side_effect=respond):
+            result = self.assess()
+            self.assertEqual(result, self.assess())
+        self.assertEqual(['draft', 'review', 'synthesis', 'review', 'synthesis'], [c[0] for c in self.calls])
+        self.assertEqual([question], result['questions'])
+        self.assertEqual('', result['plan'])
+
+        self.config['_initial_planning'] = False
+        self.calls.clear()
+        self.assess(previous_assessment=result, rerun={'id': 'after-intake', 'stages': ['synthesis']})
+        self.assertEqual(['review', 'synthesis'], [stage for stage, _, _ in self.calls])
+        for _, _, kwargs in self.calls:
+            prompt = kwargs['input_bytes'].decode()
+            self.assertNotIn(issue_planning.DELIVERY_REVIEW, prompt)
+            self.assertNotIn(issue_planning.DELIVERY_CHOICE, prompt)
+            self.assertNotIn(point['recommendation'], prompt)
+        self.assertNotIn('resume', self.calls[-1][1])
+
+    def test_single_planner_delivery_prompt_and_legacy_policy(self):
+        self.config.update(planning_review=None, _planning_review_version=3)
+        for initial in (True, False):
+            self.config['_initial_planning'] = initial
+            with patch.object(issue_planning, 'run') as run, patch.object(issue_planning, 'response',
+                    return_value=copy.deepcopy(self.assessment)):
+                issue_planning.assess_issue({}, self.config, self.root, self.repo)
+            prompt = run.call_args.kwargs['input_bytes'].decode()
+            self.assertEqual(initial, issue_planning.DELIVERY_REVIEW in prompt)
+            self.assertEqual(initial, issue_planning.DELIVERY_CHOICE in prompt)
+        self.assertEqual(issue_planning.planning_policy_digest(1), issue_planning.planning_policy_digest(2))
+        self.assertNotEqual(issue_planning.planning_policy_digest(2), issue_planning.planning_policy_digest(3))
+
     def test_economical_stage_choices_and_inherited_synthesis(self):
         self.config = cli_settings.resolve({'economical': True}, issue=True)
         result = self.assess()
@@ -119,6 +172,7 @@ class PlanningReviewTest(unittest.TestCase):
         # Model the observed provider contract: the session index contains an
         # absolute transcript path, which must still work on a later invocation.
         self.config['planning_review'] = copy.deepcopy(self.config['planning'])
+        self.config.update(_planning_review_version=3, _initial_planning=True)
         real = self.run_model
         transcript_paths = []
         checkouts = []
@@ -142,6 +196,7 @@ class PlanningReviewTest(unittest.TestCase):
                 self.assertFalse(checkouts[0].exists())
             elif stage == 'planning-review':
                 self.assertFalse(index.exists(), 'Critic must not inherit planner storage')
+                self.assertIn(issue_planning.DELIVERY_REVIEW, kwargs['input_bytes'].decode())
             return real(args, **kwargs)
         with patch('pr_review.planning_review.run', side_effect=persistent):
             self.fail_stage = 'review'

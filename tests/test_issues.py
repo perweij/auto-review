@@ -700,6 +700,7 @@ class BlockerReassessmentTest(unittest.TestCase):
             self.assertEqual('answers', flow.state['waiting'])
         self.assertEqual(2, self.assess.call_count)
         self.assertEqual(['Which format?'], self.assess.call_args.args[0]['execution_blockers'])
+        self.assertFalse(self.assess.call_args.args[1]['_initial_planning'])
         self.assertNotEqual(original, flow.state['applied_assessment'])
         self.assertEqual(flow.state['input_digest'], flow.state['applied_assessment'])
         self.assertEqual(1, flow.state['question_round'])
@@ -1846,10 +1847,13 @@ class IssueIntegrationTest(unittest.TestCase):
         self.assertEqual('needs_attention', result['error']['code'])
 
     def test_yolo_questions_still_block_and_unchanged_is_noop(self):
-        self.assessment.update(decision='questions', questions=['Which behavior is intended?'])
+        question = 'Ship export first (file round trip), then import (restore that file), or release both together?'
+        self.assessment.update(decision='questions', questions=[question])
         first = dispatch({**self.req, 'yolo': True})
         self.assertEqual(2, first['exit_code'], first)
         self.assertEqual('answers', first['outcome'])
+        self.assertIn(question, self.f['comments'][-1]['body'])
+        self.assertEqual(3, self.assessments[0][1]['_planning_review_version'])
         count = len(self.f['comments'])
         result = dispatch({**self.req, 'yolo': True})
         self.assertEqual(2, result['exit_code'])
@@ -1950,6 +1954,7 @@ class IssueIntegrationTest(unittest.TestCase):
         self.assertEqual(2, result['exit_code'], result)
         result = dispatch({**self.req, 'approve': 2})
         self.assertEqual(0, result['exit_code'], result)
+        self.assertFalse(self.assessments[-1][1]['_initial_planning'])
         data = owner_state.OwnerSession({'session': self.path}).load()
         items = [i for i in data['feedback'] if i['kind'] == 'issue_plan']
         self.assertEqual(1, len(items))
@@ -1974,6 +1979,7 @@ class IssueIntegrationTest(unittest.TestCase):
         self.assertEqual('complete', result['outcome'])
 
     def test_answers_advance_to_plan_and_cli_approval(self):
+        started_without_pr = self.f['pr'] is None
         self.assessment.update(decision='questions', questions=['What should the output be?'])
         self.assertEqual(2, dispatch(self.req)['exit_code'])
         self.f['comments'].append({'id': 90, 'body': 'Q1.1: The output should be fixed.', 'user': {'login': 'author'}, 'created_at': '2026-10-30'})
@@ -1982,6 +1988,11 @@ class IssueIntegrationTest(unittest.TestCase):
         result = dispatch({**self.req, 'approve': 1})
         self.assertEqual(0, result['exit_code'], result)
         self.assertEqual(2, len(self.assessments))
+        initial, followup = self.assessments
+        # This fixture also runs for a fresh issue (BootstrapTest) and an existing PR.
+        self.assertEqual(started_without_pr, initial[1]['_initial_planning'])
+        self.assertFalse(followup[1]['_initial_planning'])
+        self.assertEqual(['What should the output be?'], followup[0]['previous_questions'])
 
     def test_later_review_feedback_uses_owner_and_publishes_verified_reply(self):
         self.assertEqual(0, dispatch({**self.req, 'yolo': True})['exit_code'])

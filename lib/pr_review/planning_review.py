@@ -28,12 +28,18 @@ INSTRUCTIONS = {
     'synthesis': 'Revisit your draft using the independent critique. Check each point against source and requirements; accept, modify or reject it with reasons. Return the complete final assessment and a disposition for every point. Resolve technical questions automatically. Ask only consequential unresolved product questions. Do not accept criticism merely because another model supplied it.'}
 
 
-def instructions(version):
+def instructions(version, *, initial=True):
     if version == 1:
         return INSTRUCTIONS
-    return {**INSTRUCTIONS,
+    policy = {**INSTRUCTIONS,
             'review': INSTRUCTIONS['review'] + ' How could the proposed checks pass while the outcome requested in the issue is broken? For each material gap, cite the requirement, identify the observable outcome the checks miss, and recommend one representative distinguishing case. An adequate plan needs no review points.',
             'synthesis': INSTRUCTIONS['synthesis'] + ' Incorporate accepted verification gaps into the acceptance scenarios or verification steps.'}
+    if version >= 3 and initial:
+        policy['review'] += (' ' + issue_planning.DELIVERY_REVIEW
+                             + ' Raise a material unresolved split recommendation as a product point. '
+                             'Specify each PR, its dependencies, acceptance case and the single-PR alternative.')
+        policy['synthesis'] += ' ' + issue_planning.DELIVERY_CHOICE
+    return policy
 
 
 def policy_digest(version=1):
@@ -106,7 +112,12 @@ def assess(context, configuration, directory, cwd, previous_assessment=None, tru
             state['conversations'] = {}
         state['requests'].append(rerun['id'])
         save()
-    policy = instructions(configuration.get('_planning_review_version', 1))
+    version = configuration.get('_planning_review_version', 1)
+    initial = configuration.get('_initial_planning', False)
+    policy = instructions(version, initial=initial)
+    # An explicit rerun can share the original stage journal. Reuse an unaffected draft,
+    # but keep the intake planner's conversation out of subsequent synthesis.
+    active_key = 'active_after_intake' if version >= 3 and not initial else 'active'
     planner = configuration.get('planning') or configuration['processing']
     choices = {'draft': planner, 'review': configuration['planning_review'],
                'synthesis': configuration.get('planning_synthesis') or planner}
@@ -163,7 +174,7 @@ def assess(context, configuration, directory, cwd, previous_assessment=None, tru
         (attempt / 'prompt.txt').write_text(prompt)
         conversation = None
         if stage != 'review':
-            active = state['conversations'].get('active')
+            active = state['conversations'].get(active_key)
             conversation = state['conversations'].get(active, {})
             if (not conversation or conversation['provider'] != choice['provider']
                     or conversation.get('storage') != 'stable-home-v1'):
@@ -173,7 +184,7 @@ def assess(context, configuration, directory, cwd, previous_assessment=None, tru
                 conversation = {'provider': choice['provider'], 'home': str(root / ('home-' + active)),
                                 'storage': 'stable-home-v1'}
                 state['conversations'][active] = conversation
-                state['conversations']['active'] = active
+                state['conversations'][active_key] = active
             if choice['provider'] == 'claude':
                 conversation.setdefault('session_id', str(uuid.uuid4()))
             save()

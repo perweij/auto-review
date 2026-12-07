@@ -204,6 +204,18 @@ For newly planned issues, the independent plan reviewer looks for checks that
 could pass while the requested outcome is still broken. Accepted gaps become
 acceptance scenarios or verification steps during synthesis.
 
+On the first assessment of a new issue without an existing PR, the planner
+checks whether parts can ship and be verified independently. When smaller PRs would materially help,
+the planner asks the operator to choose, describing each proposed outcome,
+its dependencies and acceptance case, and the tradeoff of one end-to-end PR.
+A cohesive change can proceed directly to plan approval regardless of file
+count. The same assessment runs with single-planner settings. This uses the
+existing planning calls and question workflow. The operator owns any decision
+to create child issues. An interrupted first assessment can resume. Once that
+assessment is complete, replies, planning reruns, revisions and repair use the
+ordinary workflow without repeating the split check. Existing sessions retain
+their saved planning policy version.
+
 ## Automatic reviews
 
 ```sh
