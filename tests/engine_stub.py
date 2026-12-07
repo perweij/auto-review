@@ -47,6 +47,9 @@ def issue_review_from(report):
                  'finding_lineage': links, 'previous_dispositions': [{'finding_id': key,
                      'status': 'open' if key in current else 'resolved', 'reason': 'Mock inspection',
                      'evidence': 'mock candidate inspection'} for key in previous]}
+        if batch.get('repeat_repair_scope_version') and frozen['cycles']:
+            value['repeat_repair_basis'] = [dict(blocker=f['id'], clause=specification['body'], input_clause=specification['body'])
+                                            for f in findings]
         artifact = session.path / 'mock-acceptance' / (digest([value, key]) + '.json')
         write_json(artifact, value)
         candidate = {'tree': batch['checkpoint']['tree'], 'sha': batch['checkpoint']['tree']}

@@ -1041,6 +1041,26 @@ only place where non-blocking observations and rejected claims are stored. Only
 `assessment: passed`, `complete: true`, `blocking: []`). `changes_requested` returns
 only blocking findings to the implementation session. `needs_input` pauses with
 `harness_review.questions` (Owner: an `incomplete` review with `clarify` outcomes).
+In issue mode an open verification or deployment check can coexist with a product
+question. The issue waits for answers and retains the checks and findings in the
+review artifact.
+
+New issue batches record `repeat_repair_scope_version: 1`. When every current
+blocker was targeted by the immediately preceding repair, another repair needs
+support for each one. The controller follows stable finding IDs and explicit
+related-example links. Synthesis supplies `repeat_repair_basis` rows with a local
+`blocker` ID and two quotations from the approved specification. `clause`
+identifies the promised outcome and `input_clause` identifies the supported input
+or operating condition. One passage can establish both. A validated
+`regression_basis` entry for the same blocker also satisfies the check. The
+controller checks the quotations against the approved text. Independent review
+judges whether they apply to the observed failure.
+
+If support is missing, the issue waits for answers with the observed case for
+each unresolved finding. The raw verdict and all evidence stay in the round.
+This happens before allocating another repair, even with unused cycles. Batches
+created before this version retain their saved allocation policy.
+
 `incomplete` writes no proof: `issue-run` stops with `review_incomplete`, keeping
 `harness_phase: review`, and an Owner batch pauses with `assessment: incomplete`.
 Incomplete and unanswered results are retained but never reusable as completed

@@ -1464,7 +1464,7 @@ def _execute(session, state, request):
                                  harness_before=copy.deepcopy(snapshot))
                     review_history.initialize(batch, request)
                     choice = batch["settings"].get("recovery", {})
-                    batch.update(issue_recovery_version=3, supervisor_choice=copy.deepcopy(
+                    batch.update(issue_recovery_version=3, repeat_repair_scope_version=1, supervisor_choice=copy.deepcopy(
                         choice if choice and not choice.get("inherited") else batch["settings"]["fix"]))
                 from .environment import capture
                 capture(batch, session.repo.project)
@@ -1502,7 +1502,8 @@ def _execute(session, state, request):
             # probe. Source/feedback/settings/trust guards above still invalidate.
             preserve_ready = batch['status'] == 'ready' and not any(request.get(k) for k in ('adopt', 'replan', 'skip'))
             if is_harness:
-                review_history.resume_guard(session, state, batch, request)
+                if review_history.resume_guard(session, state, batch, request) == 'await_answers':
+                    return session.view(state)
             if any(request.get(k) for k in ('adopt', 'replan', 'skip')):
                 batch.pop('recovery_planning', None)
                 targets = batch['tasks'] if request.get('adopt') or request.get('replan') else [

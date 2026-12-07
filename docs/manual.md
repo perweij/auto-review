@@ -1526,6 +1526,15 @@ sole acceptance gate. Its reviewers and synthesis come from the Owner `final_rev
 settings, which the shared reviewer flags configure; they do not start post-push
 reviews. Use `bin/pr-review` separately when an additional PR review is wanted.
 
+New issue batches can stop with `scope_decision` when a review asks to repair
+the preceding cycle's blockers again. Review must link the observed input and
+the expected result to the approved plan, or show a regression in supported use.
+If that support is missing, the stop names the cases and points to the saved
+review. Answer which inputs or operating conditions the issue should cover.
+Raising `--max-repair-cycles` alone leaves this stop in place. After a
+clarification, the workflow reassesses the candidate before spending another
+repair. Outstanding deployment checks remain visible in the review.
+
 New implementation turns can hand selected test execution records and scratch logs
 to acceptance synthesis. The controller freezes a versioned evidence bundle with
 provider/tool identities, exact commands, nullable exit status, hashes, byte counts,

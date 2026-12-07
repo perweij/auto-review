@@ -1,0 +1,146 @@
+{
+  "scope": {
+    "round": "758d38a04e4f7f2d9751b644125d566b0038542a59d39e6b6af133c930364359",
+    "tree": "b4678e7772b68c55ffdc93e71fcff62fc4db3ffb",
+    "artifact_sha256": "016443b560c6b305acb2c16688d14e7745b2049f872b44d8fc415cea0642d3ed",
+    "previous_cycle": {
+      "id": 16,
+      "origin": "d978487b0446d28d1203e2a5792ffaffa614a9bbc6be6421a670d6952b8bb7a4",
+      "blockers": [
+        "R11",
+        "R25",
+        "R35",
+        "R26"
+      ]
+    },
+    "verdict": {
+      "verification_blockers": [
+        {
+          "command": "Deployed URI reconciliation, passage searches, IAF control and unchanged repeat run",
+          "reason": "No deployment record shows this candidate completing embedding against the configured Docling Serve, reconciling the current upstream URIs, or returning the required public hits before and after an unchanged repeat run.",
+          "manual_command": "On the deployed instance, run `uv run --group seed -m app.seed`, `uv run --group process -m app.process` and `uv run --group embed -m app.embed`. Follow `docker compose logs -f search-sync`. Run the reconciliation, SQL lookups, two quoted searches and scoped `aktivitetsrapport` control in `docs/foreskrift.md`. Repeat the stages on unchanged input, wait for sync and record both sets of results in the PR.",
+          "category": "evidence"
+        }
+      ],
+      "assessment": "changes_requested",
+      "summary": "Three AFFS recovery paths failed through the registered handlers, database and search index. A split monthly rule stayed split after the chunk budget was restored. A heading missing the reporting action stayed searchable after the full source returned. A complete reworded duty supplied after blank Markdown remained at zero chunks. The unmodified reference fixtures and all required local aggregate checks passed. Deployment acceptance remains open.",
+      "checks": [
+        "Synthesis verified the checkout tree as `b4678e7772b68c55ffdc93e71fcff62fc4db3ffb` and matched all six current controller receipts to it. Each record completed with verified source and exit code 0.",
+        "Controller verification ran `uv run --no-sync pytest` with 1,144 passes and `uv run --directory tools/quality --no-sync pytest` with 1,259 passes. The root log includes the regulation pipeline, importer, embedder selection, search sync, quality contract and schema snapshot tests. The snapshot test regenerates the schema from fresh migrations and compares it with `db/schema.sql`.",
+        "Controller verification ran `uv run --no-sync ruff check .`, `uv run --no-sync ruff format --check .`, `uv run --no-sync ty check` and `uv run --no-sync pre-commit run pg_format --all-files --show-diff-on-failure`. All passed, including the format check for 283 Python files.",
+        "Synthesis traced the assertions behind the passing fixture tests. They cover both rules and their same-hit metadata, exact source archives, stable UUIDs and chunk counts after an unchanged run, legacy publisher-page and author repair, missing issuer diagnostics, empty-output retry, and atomic replacement of fallback chunks. The JSON-only reseed test also exercises invalidation of a queued conversion.",
+        "Synthesis ran `timeout -k 2s 55s pr-review-check athena pytest -q -p no:cacheprovider --basetemp \"$TMPDIR/pytest-state\" \"$TMPDIR/test_recovery.py\"`. The first invocation stopped at collection because the scratch module could not import `app`. After correcting the scratch import path, all three cases reached their final search assertion and failed in 10.08 seconds. Each exercised seed, process, embed and search sync against disposable services. Both UUIDs survived each retry. Neither invocation timed out.",
+        "Synthesis checked the quality classifier and operator guide. Eligible fileless source rows, converted rows awaiting chunks and rows with published chunks have distinct states. SFS handling and historical selector evidence remain available. The guide provides ordered stage commands, URI-to-content diagnostics, retry instructions and deployment queries.",
+        "Reviewer-1 reported whole-rule hits for the unmodified fixtures at word budgets of 192 and 1536. Those results are consistent with the controller suite. The outstanding manual deployment check must account for missing or duplicate URI matches, show both complete attributed rules, retrieve the scoped IAF passage with its 8 August 2014 deadline, and show stable UUIDs, chunk counts and passage availability after the repeat."
+      ],
+      "findings": [
+        {
+          "id": "F1",
+          "title": "The AFFS monthly rule can remain split across hits after the chunk budget is restored",
+          "severity": "High",
+          "validity": "CONFIRMED",
+          "source": "reviewer-2",
+          "evidence": "`app/embedding_modules/foreskrift_embedder.py:100` accepts words spanning multiple chunks. The single-passage check at line 104 applies only to paragraphs with a numeric prefix. Synthesis used the exact 7 § paragraph from `tests/fixtures/foreskrift/affs-2023-1.md:17`, which starts with `En leverantör`. A 16-word budget published two chunks. After restoring the 192-word budget and rerunning all stages, both chunks remained. The sole quoted-search hit ended at `de aktiviteter`.",
+          "blocking": true,
+          "body_md": "The hit conveys the monthly reporting frequency but omits the preceding month that the report covers. Publishing those chunks also removes the item from ordinary embedding selection. Keep the complete reporting duty in one raw passage, or reject the split with a content-UUID diagnostic so a larger-budget retry can publish it. Cover both runs and assert that one hit contains both timing details."
+        },
+        {
+          "id": "F2",
+          "title": "A heading missing the reporting action survives a corrected reseed",
+          "severity": "High",
+          "validity": "CONFIRMED",
+          "source": "reviewer-2",
+          "evidence": "At `app/process_modules/foreskrift_processor.py:112`, a replacement in the word alignment bypasses the omission check. Synthesis replaced `en gång i månaden lämna` with `varje månad` in the fixture’s reporting duty and supplied it as a 7 § heading. One chunk was published. Restoring the full fixture and rerunning all stages retained the same hit, `En leverantör ska varje månad en periodisk rapport …`. The existing-chunk predicate at `db/migrations/20261204000100_import_foreskrift.sql:130` excluded the correction.",
+          "blocking": true,
+          "body_md": "The heading names the supplier, frequency and report but omits what the supplier must do. Reject an incomplete heading before it can establish a successful publication. Add a regression that first leaves this item retryable, then restores the full Markdown and retrieves the reporting duty under the original UUIDs."
+        },
+        {
+          "id": "F3",
+          "title": "A complete corrected reporting duty remains at zero chunks",
+          "severity": "High",
+          "validity": "CONFIRMED",
+          "source": "reviewer-2",
+          "evidence": "After seeding blank AFFS Markdown, synthesis supplied `Varje månad ska leverantören lämna en periodisk rapport om de aktiviteter som deltagaren utförde eller deltog i månaden innan.` as the 7 § heading with the original structured JSON. The alignment test at `app/process_modules/foreskrift_processor.py:120` failed to corroborate it. The processor logged `no usable Docling body` for the content UUID. After embedding and sync, that row remained `lagen_nu` with zero chunks and the quoted search returned no hits.",
+          "blocking": true,
+          "body_md": "The corrected Markdown states the reporting action, monthly frequency, participant activities and preceding reporting period. Allow this complete rewording to establish a usable body. Test it alongside F2’s missing-action case so that the ordinary retry publishes the valid correction and keeps the incomplete one retryable."
+        },
+        {
+          "id": "F4",
+          "title": "Compatibility with the deployed Docling Serve remains unverified",
+          "severity": "Low",
+          "validity": "UNVERIFIED",
+          "source": "reviewer-1",
+          "evidence": "`pyproject.toml:45` pins the processing serializer to docling-core 2.105.0. `app/embedding_modules/backends/remote_docling_chunker.py:115` submits the exported document to the configured remote service. `tests/test_foreskrift_pipeline.py:132` substitutes local chunking. No deployed service response was supplied.",
+          "blocking": false,
+          "body_md": "A service that rejects the exported schema would leave converted rows awaiting embedding. The local fixture runs establish successful local chunking. The deployed embed and passage checks will establish whether this compatibility concern applies."
+        }
+      ],
+      "outcomes": [],
+      "case_results": [],
+      "questions": [],
+      "finding_lineage": [
+        {
+          "local_id": "F1",
+          "prior_id": "R35"
+        },
+        {
+          "local_id": "F2",
+          "prior_id": "R11"
+        },
+        {
+          "local_id": "F3",
+          "prior_id": "R26"
+        },
+        {
+          "local_id": "F4",
+          "prior_id": "R37"
+        }
+      ],
+      "previous_dispositions": [
+        {
+          "finding_id": "R11",
+          "status": "open",
+          "evidence": "F2 published a heading missing `lämna`, then restored the complete fixture. The corrected seed left the same incomplete hit under the original content UUID.",
+          "reason": "The premature publication still prevents ordinary recovery from an unusable body."
+        },
+        {
+          "finding_id": "R26",
+          "status": "open",
+          "evidence": "F3 retained both UUIDs after blank input was corrected, but the complete reworded duty remained in `lagen_nu` format with zero chunks.",
+          "reason": "The passing fixture cases cover some wording changes. This valid correction still fails the heading alignment check."
+        },
+        {
+          "finding_id": "R35",
+          "status": "open",
+          "evidence": "The controller-passed numbered-provision test covers AMSFS retry. F1 reproduced two persistent chunks for the unnumbered AFFS reporting paragraph after restoring the budget.",
+          "reason": "The monthly-report search still lacks a single hit connecting the reporting frequency with the period covered."
+        }
+      ]
+    }
+  },
+  "approved_failure": {
+    "round": "328619d54c4bde4039d9e3aff963c4e6d254ec92262367b94f5209ba69002b84",
+    "tree": "050c83ed8ecddda92b6d7722824d06c4dec69af6",
+    "artifact_sha256": "2fe1bdf002831adfc9a3b15cc83934b67d05a63abf6becdf1bd5235525e993f5",
+    "findings": [
+      {
+        "id": "F1",
+        "title": "Corrected Markdown cannot recover a converted regulation with zero chunks",
+        "severity": "High",
+        "validity": "MODIFIED",
+        "source": "both",
+        "evidence": "db/migrations/20261204000100_import_foreskrift.sql:103 requires the existing format to be lagen_nu. The matched-content update in db/schema.sql:326 preserves Markdown, JSON, text and format. app/process_modules/foreskrift_processor.py:69 also requires lagen_nu. The predicate probe distinguished a recoverable source row from a Docling row with the same zero-chunk state. The embedder probe retried the same converted input twice.",
+        "blocking": true,
+        "body_md": "A regulation can convert successfully, produce zero usable chunks, and subsequently receive corrected upstream Markdown. Reseeding retains the old conversion, processing skips it, and embedding sees the same failed input again. Both reviewers identified the restriction. The specification's exception for already successful publications does not cover an item that never published a passage. Allow changed source to return an unpublished item to conversion under the same UUIDs, while protecting existing chunks and concurrent publication. Add a regression that changes the upstream Markdown **after** the chunking failure and retrieves the corrected passage."
+      }
+    ],
+    "verification_blockers": [
+      {
+        "command": "Post-deployment URI reconciliation, filtered passage searches, control search, and unchanged repeat run in docs/foreskrift.md",
+        "reason": "The implementer reports a pre-deployment baseline. No supplied record shows the deployed candidate's upstream URI matches, both hits with their own metadata, or stable UUIDs and chunk counts across two runs.",
+        "manual_command": "On the deployed instance, run `uv run --group seed -m app.seed`, `uv run --group process -m app.process`, and `uv run --group embed -m app.embed`. Follow `docker compose logs -f search-sync`, then run the SQL and curl commands in docs/foreskrift.md. Repeat on unchanged input and record both sets of results in the PR.",
+        "category": "evidence"
+      }
+    ]
+  }
+}

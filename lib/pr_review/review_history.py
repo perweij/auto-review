@@ -226,6 +226,28 @@ def allocate(batch, round_record, feedback):
     return cycle
 
 
+def ungrounded_repeats(batch, record, plan):
+    """Return blockers for which an otherwise identical repair mandate lacks support."""
+    cycles = ledger(batch)['cycles']
+    if not cycles or not batch.get('repeat_repair_scope_version'):
+        return []
+    previous = cycles[-1]
+    if previous['id'] != record['cycle'] or previous['origin'] == record['id']:
+        return []
+    raw = record['raw']
+    blockers = [f for f in record.get('projected', raw)['findings'] if f['blocking']]
+    targets = set(previous['blockers'])
+    examples = {row['blocker']: row['prior_id'] for row in raw.get('related_examples', [])}
+    if not blockers or any(record['lineage'][f['id']] not in targets and examples.get(f['id']) not in targets
+                           for f in blockers):
+        return []
+    supported = {row['blocker'] for row in raw.get('regression_basis', [])}
+    for row in raw.get('repeat_repair_basis', []):
+        if all(row[k].strip() and row[k] in plan for k in ('clause', 'input_clause')):
+            supported.add(row['blocker'])
+    return [f for f in blockers if f['id'] not in supported]
+
+
 def stop(batch, code, round_record, reason, *, context=None):
     details = {'stage': 'adjudication' if code == 'review_conflict' else 'repair',
                'stop_reason': code, 'disputed_findings': round_record['disputes'],
@@ -262,6 +284,7 @@ def context_identity(session, state, batch):
     test_evidence.index(refs)
     issue_verification.index(batch)
     return digest({'tree': batch['checkpoint']['tree'], 'baseline': batch['baseline'],
+        **({'repeat_repair_scope_version': batch['repeat_repair_scope_version']} if 'repeat_repair_scope_version' in batch else {}),
         **({'issue_recovery_version': 3, 'environment_profile': batch.get('environment_profile')}
            if batch.get('issue_recovery_version') == 3 else {}),
         'specification': document['locator'], 'feedback': [specification.provenance(i) for i in session.items(state, batch['items'])],
@@ -287,6 +310,9 @@ def resume_guard(session, state, batch, request):
         batch['max_repair_cycles'] = request['max_repair_cycles']
     saved = batch.get('review_stop')
     current = context_identity(session, state, batch)
+    if batch.get('repeat_scope_context') == current and not batch.get('discussion_stale') and not request.get('retry_review_adjudication'):
+        session.save(state)
+        return 'await_answers'
     if batch.get('review_decision') and batch['review_decision']['context'] != current:
         batch.pop('review_decision')
         batch['harness_phase'] = 'review'

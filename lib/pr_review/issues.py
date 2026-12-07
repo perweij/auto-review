@@ -635,8 +635,9 @@ class Workflow:
             if not execution_complete(batch):
                 blockers = batch.get('harness_questions', [])
                 if blockers:
+                    if not batch.get('repeat_scope_context'):
+                        state['reassessment_generation'] = state.get('reassessment_generation', 0) + 1
                     state['execution_blockers'] = blockers
-                    state['reassessment_generation'] = state.get('reassessment_generation', 0) + 1
                     self.writes.comment('Implementation needs clarification:\n\n' + '\n'.join('- ' + b for b in blockers), 'blockers:' + digest(blockers))
                     state.update(phase='waiting', waiting='answers')
                     self.save()
@@ -924,7 +925,8 @@ class Workflow:
             data = owner.load()
             batch = next((b for b in reversed(list(required_batches(data))) if not execution_complete(b)), None)
             pending_authorization = batch and batch.get('review_adjudication_authorization', {}).get('status') == 'pending'
-            if not batch or not review_history.enabled(batch) or not (batch.get('review_stop') or pending_authorization):
+            if not batch or not review_history.enabled(batch) or not (batch.get('review_stop')
+                    or batch.get('repeat_scope_context') or pending_authorization):
                 if self.request.get('retry_review_adjudication'):
                     raise ApiError('invalid_request', 'There is no retryable saved review conflict.')
                 return
@@ -938,7 +940,9 @@ class Workflow:
             if batch.get('integrity_failure') or owner_git.admin(owner, data, batch.get("git_admin")) != batch['git_admin']:
                 raise ApiError('integrity_failed', 'Protected Git state changed; inspect before continuing.')
             owner_git.trust(owner, data, current['tree'], approval=self.request.get('trusted_snapshot'))
-            review_history.resume_guard(owner, data, batch, self.request)
+            if review_history.resume_guard(owner, data, batch, self.request) == 'await_answers':
+                failure = issue_harness.execution_failure(batch)
+                raise ApiError('needs_attention', failure['summary'], owner=str(owner.path), **failure)
             owner.save(data)
             return batch.get('harness_phase') == 'adjudication'
 

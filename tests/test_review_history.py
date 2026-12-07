@@ -11,6 +11,7 @@ from engine_fixture import ScriptedProviders, finding
 import test_issue_engine
 from pr_review import acceptance, issue_harness, review_history as history, owner_git
 from pr_review.common import ApiError
+from pr_review.storage import hash_bytes, json_bytes
 
 
 def verdict(findings=(), *, lineage=(), dispositions=(), assessment='changes_requested'):
@@ -21,6 +22,10 @@ def verdict(findings=(), *, lineage=(), dispositions=(), assessment='changes_req
 
 def disposition(key='R1', status='open', evidence='new evidence', reason='Inspected current source'):
     return {'finding_id': key, 'status': status, 'evidence': evidence, 'reason': reason}
+
+
+def scope_replay():
+    return json.loads((Path(__file__).parent / 'fixtures/issue-scope-replay.json').read_text())
 
 
 class LedgerTest(unittest.TestCase):
@@ -38,6 +43,58 @@ class LedgerTest(unittest.TestCase):
 
     def initial(self):
         return self.ingest(verdict([finding('F1', blocking=True)], lineage=[{'local_id': 'F1', 'prior_id': None}]))
+
+    def test_recorded_verdict_has_no_authority_for_another_wholly_repeated_repair(self):
+        case = scope_replay()['scope']
+        raw = case['verdict']
+        self.assertEqual(case['artifact_sha256'], hash_bytes(json_bytes(raw)))
+        self.assertEqual(('changes_requested', []), (raw['assessment'], raw['questions']))
+        cycle = case['previous_cycle']
+        self.batch.update(repeat_repair_scope_version=1, max_repair_cycles=17)
+        history.ledger(self.batch)['cycles'].append(cycle)
+        lineage = {row['local_id']: row['prior_id'] for row in raw['finding_lineage']}
+        record = dict(id=case['round'], raw=raw, cycle=cycle['id'], lineage=lineage)
+        missing = history.ungrounded_repeats(self.batch, record, 'Any approved specification')
+        self.assertEqual(['R35', 'R11', 'R26'], [lineage[f['id']] for f in missing])
+        self.assertEqual([cycle], history.ledger(self.batch)['cycles'])
+        del self.batch['repeat_repair_scope_version']
+        self.assertEqual([], history.ungrounded_repeats(self.batch, record, 'Any approved specification'))
+
+    def test_supported_repeat_with_a_new_local_finding_id_needs_the_current_clause(self):
+        case = scope_replay()['approved_failure']
+        finding, = case['findings']
+        clause = 'When upstream supplies corrected Markdown for a failed item, normal seed, process and embed must recover that item under its original UUIDs.'
+        domain = 'a chunker yielding no usable passages'
+        plan = f'Cover {domain}. {clause}'
+        self.batch['repeat_repair_scope_version'] = 1
+        history.ledger(self.batch)['cycles'].append(dict(id=1, origin='prior-round', blockers=['R1'], status='complete'))
+        # A newly named example explicitly linked to the prior concern counts too.
+        raw = dict(findings=[finding], related_examples=[dict(blocker='F1', prior_id='R1', quote=plan)])
+        record = dict(id='review', cycle=1, lineage={'F1': 'R2'}, raw=raw)
+        raw['repeat_repair_basis'] = [dict(blocker='F1', clause=clause, input_clause='An unapproved input.')]
+        self.assertEqual([finding], history.ungrounded_repeats(self.batch, record, plan))
+        raw['repeat_repair_basis'][0]['input_clause'] = domain
+        self.assertEqual([], history.ungrounded_repeats(self.batch, record, plan))
+        cycle = history.allocate(self.batch, record, [finding['evidence']])
+        self.assertEqual((2, ['R2']), (cycle['id'], cycle['blockers']))
+
+    def test_repeat_gate_preserves_validated_regressions_and_mixed_repair_requests(self):
+        first = self.initial()
+        history.allocate(self.batch, first, ['fix'])
+        self.batch['repeat_repair_scope_version'] = 1
+        issue = finding('F1', blocking=True)
+        raw = dict(findings=[issue])
+        record = dict(id='recheck', cycle=1, raw=raw, lineage={'F1': 'R1'})
+        self.assertEqual([issue], history.ungrounded_repeats(self.batch, record, 'Specification'))
+        raw['regression_basis'] = [dict(blocker='F1', reference='base', source='parse_rows',
+            scenario='Parse an empty list.', impact='Existing caller now raises ValueError.',
+            reproducer='Call parse_rows([]) at base and candidate. Base returns [], candidate raises ValueError.')]
+        history.validate_regressions(raw, 'base')
+        self.assertEqual([], history.ungrounded_repeats(self.batch, record, 'Specification'))
+        del raw['regression_basis']
+        raw['findings'].append(finding('F2', blocking=True))
+        record['lineage']['F2'] = 'R2'
+        self.assertEqual([], history.ungrounded_repeats(self.batch, record, 'Specification'))
 
     def test_monotonic_explicit_lineage_renaming_and_ingestion_replay(self):
         first = self.initial()
@@ -178,6 +235,111 @@ class ContinuityEngineTest(ScriptedProviders, unittest.TestCase):
 
     def adjudication_count(self):
         return sum(line == 'adjudication' for line in self.marks.read_text().splitlines())
+
+    def replay_scope_case(self, name, assessment, questions=()):
+        # Preserve the recorded findings and deployment gap. The fixture provider
+        # supplies the assessment under test in a disposable issue session.
+        case = scope_replay()[name]
+        case = case.get('verdict', case)
+        state = self.session.load()
+        state['settings']['final_review']['reviewer_slots'] = self.SLOTS
+        self.session.save(state)
+        self.verdict(assessment, findings=case['findings'], questions=questions, outcomes=[])
+        value = json.loads(self.result_file.read_text())
+        value['verification_blockers'] = case['verification_blockers']
+        self.result_file.write_text(json.dumps(value))
+        return case
+
+    def test_scope_decision_with_deployment_open_reaches_owner_before_any_repair(self):
+        questions = [
+            'Must an undersized chunk budget leave the item retryable once the budget is restored?',
+            'Which source governs recovery when a rewritten heading and the stored structured source disagree?',
+        ]
+        case = self.replay_scope_case('scope', 'needs_input', questions)
+        self.start(max_repair_cycles=17)
+        batch = self.last()
+        self.assertEqual('paused', batch['status'])
+        self.assertEqual(questions, batch['harness_questions'])
+        self.assertEqual('await_answers', issue_harness.execution_failure(batch)['next_action'])
+        self.assertEqual([], history.ledger(batch)['cycles'])
+        record, = history.ledger(batch)['rounds']
+        self.assertEqual(case['findings'], record['raw']['findings'])
+        self.assertEqual(case['verification_blockers'], record['raw']['verification_blockers'])
+        self.assertEqual(1, len(self.turns))
+        self.assertNotIn('final_tree', batch)
+
+    def test_repeat_without_scope_evidence_pauses_even_when_synthesis_requests_repair(self):
+        case = self.replay_scope_case('scope', 'changes_requested')
+        value = json.loads(self.result_file.read_text())
+        def implement(session, state, batch, specification, feedback):
+            report = self.fix(session, state, batch, specification, feedback)
+            if len(self.turns) == 2:
+                # The review still requests changes and supplies no questions.
+                self.result_file.write_text(json.dumps(dict(value, repeat_repair_basis=[])))
+            return report
+        with patch('pr_review.issue_harness.invoke', side_effect=implement):
+            self.f.start(issue_harness=True, max_repair_cycles=17)
+        batch = self.last()
+        self.assertEqual('paused', batch['status'])
+        self.assertEqual('await_answers', issue_harness.execution_failure(batch)['next_action'])
+        self.assertEqual(1, len(history.ledger(batch)['cycles']))
+        self.assertEqual(2, len(self.turns))
+        record = history.ledger(batch)['rounds'][-1]
+        stop = issue_harness.execution_failure(batch)
+        self.assertEqual(('scope_decision', record['artifact']), (stop['stop_reason'], stop['artifact']))
+        self.assertEqual(case['verification_blockers'], stop['verification_blockers'])
+        self.assertEqual(('changes_requested', []), (record['raw']['assessment'], record['raw']['questions']))
+        self.assertEqual(case['findings'], record['raw']['findings'])
+        self.assertEqual(case['verification_blockers'], record['raw']['verification_blockers'])
+        for finding in case['findings']:
+            if finding['blocking']:
+                self.assertTrue(any(finding['title'] in q and record['lineage'][finding['id']] in q
+                                    for q in batch['harness_questions']))
+        self.assertNotIn('final_tree', batch)
+        marks = self.marks.read_bytes()
+        with patch('pr_review.issue_harness.invoke', side_effect=AssertionError('No scope answer')):
+            self.f.start(batch=batch['id'], max_repair_cycles=18)
+        self.assertEqual(marks, self.marks.read_bytes())
+        self.assertEqual(1, len(history.ledger(self.last())['cycles']))
+        from pr_review import owner_import
+        item = next(i for i in self.session.load()['feedback'] if i['kind'] == 'issue_plan')
+        source = item['source']
+        owner_import.from_issue(self.session, source['plan'], {'title': item['title'], 'html_url': source['issue']},
+                                source['workflow'], {'answers': ['Use the supported default configuration.']})
+        self.verdict('incomplete', summary='Reassessed the answer. Deployment evidence is outstanding.')
+        value = json.loads(self.result_file.read_text())
+        self.result_file.write_text(json.dumps(dict(value, verification_blockers=case['verification_blockers'])))
+        with patch('pr_review.issue_harness.invoke', side_effect=AssertionError('Review the answer first')), self.assertRaises(ApiError) as caught:
+            self.f.start(batch=batch['id'])
+        self.assertEqual('review_incomplete', caught.exception.code)
+        self.assertEqual(case['verification_blockers'], caught.exception.details['verification_blockers'])
+        self.assertEqual(1, len(history.ledger(self.last())['cycles']))
+
+    def test_approved_recovery_failure_with_deployment_open_authorizes_one_repair(self):
+        case = self.replay_scope_case('approved_failure', 'changes_requested')
+        def implement(session, state, batch, specification, feedback):
+            report = self.fix(session, state, batch, specification, feedback)
+            if len(self.turns) == 2:
+                # End the fixture after the authorized fixer turn, with the
+                # deployment evidence still outstanding on the returned tree.
+                self.verdict('incomplete')
+                value = json.loads(self.result_file.read_text())
+                value['verification_blockers'] = case['verification_blockers']
+                self.result_file.write_text(json.dumps(value))
+            return report
+        with patch('pr_review.issue_harness.invoke', side_effect=implement), self.assertRaises(ApiError) as caught:
+            self.f.start(issue_harness=True, max_repair_cycles=17)
+        self.assertEqual('review_incomplete', caught.exception.code)
+        batch = self.last()
+        first = history.ledger(batch)['rounds'][0]
+        cycle, = history.ledger(batch)['cycles']
+        self.assertEqual(first['id'], cycle['origin'])
+        self.assertEqual(case['findings'], first['raw']['findings'])
+        self.assertEqual(case['verification_blockers'], first['raw']['verification_blockers'])
+        self.assertEqual([first['lineage']['F1']], cycle['blockers'])
+        self.assertEqual(2, len(self.turns))
+        self.assertIn(case['findings'][0]['evidence'], self.turns[1][0])
+        self.assertNotIn('final_tree', batch)
 
     def conflict(self):
         self.blockers()

@@ -399,6 +399,8 @@ class IssueAdapter(AcceptanceAdapter):
         self.evidence_versioned = any(a.get('test_evidence_version') == test_evidence.VERSION
                                       for a in batch.get('attempts', []))
         self.history_versioned = review_history.enabled(batch)
+        self.repeat_scope = bool(self.history_versioned and batch.get('repeat_repair_scope_version')
+                                 and batch['review_history']['cycles'])
         if self.history_versioned:
             identity = review_history.context_identity(session, state, batch)
             self.history_key, self.history_input = review_history.snapshot(batch, identity)
@@ -490,6 +492,23 @@ class IssueAdapter(AcceptanceAdapter):
         if self.history_versioned:
             path = run.path / 'prompts/synthesis-prompt.txt'
             instructions = prompt('acceptance-issue-history.txt')
+            if self.history_input['cycles']:
+                instructions += (
+                    '\nBefore requesting another repair, cite the approved clause and explain why it covers '
+                    'the triggering input or configuration, or identify evidence of a regression in supported use. '
+                    'A new example can demonstrate a genuine breach. Reproducing it does not by itself establish '
+                    'which inputs are supported. If the repair depends on an unresolved product choice, use '
+                    'needs_input and ask the smallest concrete question that distinguishes the outcomes. '
+                    'Group findings that depend on the same answer. Preserve their evidence and outstanding '
+                    'verification, including deployment checks. Prior repairs are not approval of a wider domain.')
+            if self.repeat_scope:
+                instructions += (
+                    '\nIf all current blockers were targets of the last repair, supply repeat_repair_basis for '
+                    'each one that justifies another repair. Give its local blocker ID, the exact approved clause '
+                    'for the expected outcome, and an exact input_clause from the approved specification covering '
+                    'the triggering input or operating condition. Explain the link in the finding evidence. '
+                    'A supported regression already documented in regression_basis needs no duplicate entry. '
+                    'Use [] when no entry applies. Keep unresolved findings visible and ask the owner when necessary.')
             if self.batch.get('issue_recovery_version') in (2, 3):
                 instructions += (
                     '\nList only observed historical regressions in regression_basis. Use the local blocking finding ID, '
@@ -503,6 +522,10 @@ class IssueAdapter(AcceptanceAdapter):
 
     def synthesis_schema(self, run):
         schema = super().synthesis_schema(run)
+        if self.repeat_scope:
+            row = owner_providers.obj({key: owner_providers.TEXT for key in ('blocker', 'clause', 'input_clause')})
+            schema['properties']['repeat_repair_basis'] = {'type': 'array', 'items': row}
+            schema['required'].append('repeat_repair_basis')
         if self.history_versioned:
             if self.batch.get('issue_recovery_version') in (2, 3):
                 fields = {k: {'type': 'string'} for k in ('blocker', 'reference', 'source', 'scenario', 'impact', 'reproducer')}
@@ -525,6 +548,12 @@ class IssueAdapter(AcceptanceAdapter):
     def validate(self, run, value, *, new):
         self.verify_evidence()
         base = review_history.base_value(value) if self.history_versioned and isinstance(value, dict) else value
+        if self.repeat_scope and isinstance(base, dict):
+            rows = base.pop('repeat_repair_basis', None)
+            if not isinstance(rows, list) or any(
+                    not isinstance(row, dict) or set(row) != {'blocker', 'clause', 'input_clause'}
+                    or not all(validation.text(v) for v in row.values()) for row in rows):
+                raise ApiError('invalid_result', 'repeat_repair_basis needs a list of blocker, clause and input_clause entries.')
         explicit_regressions = self.history_versioned and self.batch.get('issue_recovery_version') in (2, 3)
         if explicit_regressions and isinstance(base, dict):
             base.pop('regression_basis', None)
@@ -532,6 +561,10 @@ class IssueAdapter(AcceptanceAdapter):
                 base.pop('related_examples', None)
         validate_acceptance(base, keys=self.keys(), exact_outcomes=self.exact_outcomes, cases=self.cases(),
                             tree=run.candidate['tree'], sources=self.sources(run), issue_categories=True)
+        if self.repeat_scope:
+            ids = [row['blocker'] for row in rows]
+            if len(set(ids)) != len(ids) or set(ids) - {f['id'] for f in blocking_findings(value)}:
+                raise ApiError('invalid_result', 'Each repeat repair basis must identify a distinct current blocker.')
         if explicit_regressions:
             review_history.validate_regressions(value, self.batch['baseline'])
         if value.get('assessment') == 'passed':
@@ -990,6 +1023,7 @@ def adjudicate(session, state, batch, specification, record):
         review_workspace.verify_live(run, 'after')
         projected = review_history.base_value(record['raw'])
         projected = copy.deepcopy(projected)
+        projected.pop('repeat_repair_basis', None)
         if batch.get('issue_recovery_version') in (2, 3):
             projected.pop('regression_basis', None)
             if batch.get('issue_recovery_version') == 3:

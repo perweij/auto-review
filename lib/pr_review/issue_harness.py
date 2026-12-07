@@ -335,6 +335,8 @@ def report(session, state, batch, specification, feedback):
 
 
 def require_supported(batch):
+    if batch.get('repeat_repair_scope_version') not in (None, 1):
+        raise ApiError('unsupported_session', 'Unsupported issue repeat-repair scope version.')
     if batch.get('issue_recovery_version') not in (None, 1, 2, 3):
         raise ApiError('unsupported_session', 'Unsupported issue recovery version.')
     if (batch.get('execution_kind') != 'issue_harness'
@@ -414,6 +416,13 @@ def resume(batch, request, snapshot, identity):
 def execution_failure(batch):
     """Public stops are product questions or commit failures, not task policy."""
     if batch.get('harness_questions'):
+        if batch.get('repeat_scope_context'):
+            history = review_history.ledger(batch)
+            record = next(r for r in history['rounds'] if r['id'] == batch['review_round'])
+            return {'stage': 'review', 'stop_reason': 'scope_decision', 'summary': 'Review needs a decision on supported behavior.',
+                    'blocking': batch['harness_questions'], 'next_action': 'await_answers', 'artifact': record['artifact'],
+                    'repair_cycles_used': len(history['cycles']), 'max_repair_cycles': batch['max_repair_cycles'],
+                    'verification_blockers': record['raw'].get('verification_blockers', [])}
         return {'stage': 'implementation', 'summary': 'An unresolved product choice needs your answer.',
                 'blocking': batch['harness_questions'], 'next_action': 'await_answers'}
     execution = batch.get('commit_execution', {})
@@ -447,7 +456,8 @@ def execute(session, state, batch, remote):
         raise ApiError('invalid_state', 'Issue execution requires its approved specification.')
     require_supported(batch)
     # Fresh start or resumption: the exact approved document must still be intact.
-    handoff(session, state)
+    document = handoff(session, state)
+    repeat_scope = batch.pop('repeat_scope_context', None)
     if batch.pop('harness_questions', None):
         batch['harness_phase'] = 'implement'
     batch.pop('error', None)
@@ -458,6 +468,10 @@ def execute(session, state, batch, remote):
         for field in ('harness_feedback', 'harness_unchanged', 'harness_repeated_rejection', 'harness_rejected_tree'):
             batch.pop(field, None)
         batch['fingerprints'] = {i['key']: i['fingerprint'] for i in session.items(state, batch['items'])}
+    if repeat_scope and batch.get('harness_candidate_tree') == batch['checkpoint']['tree']:
+        # Reassess the existing candidate against the clarification before
+        # authorizing any implementation. An allowance increase is not an answer.
+        batch['harness_phase'] = 'review'
     feedback = batch.get('harness_feedback', []) or [
         {'title': i.get('title'), 'comments': i.get('comments', [])}
         for i in session.items(state, batch['items']) if i['kind'] != 'issue_plan']
@@ -552,7 +566,8 @@ def execute(session, state, batch, remote):
                 and issue_verification.collect(session, state, batch, blockers)):
             session_trace.decision('verification_evidence_available', sources=batch.get('trace_verification', []), key=batch.get('harness_candidate_tree'))
             continue  # Reassess the same tree with the receipts before allocating a repair.
-        if review is None or review_history.enabled(batch) and blockers and not repairable:
+        if review is None or (review_history.enabled(batch) and blockers
+                              and not repairable and review['status'] != 'needs_input'):
             # An incomplete review writes no proof. The phase stays 'review', so
             # resume reruns only the stages that lack valid evidence.
             failed_projects = sorted({name for stage in batch.get('attempts', [])[-1].get('stages', {}).values()
@@ -583,10 +598,18 @@ def execute(session, state, batch, remote):
         if not blockers and (test_evidence.references(batch) or issue_verification.references(batch)):
             batch['harness_evidence_proof'] = {'tree': batch['checkpoint']['tree'], 'bundles': test_evidence.references(batch),
                                                'controller_verification': issue_verification.references(batch)}
+        if review_history.enabled(batch) and review['status'] == 'changes_requested':
+            missing = review_history.ungrounded_repeats(batch, record, document['text'])
+            if missing:
+                review = dict(review, status='needs_input', questions=record['raw'].get('questions') or [
+                    f"Which inputs or operating conditions must be supported for {record['lineage'][f['id']]} (“{f['title']}”)?"
+                    for f in missing])
         batch['harness_review'] = review
         batch['harness_review_tree'] = batch['checkpoint']['tree']
         if review['status'] == 'needs_input':
             batch.update(status='paused', harness_questions=review['questions'])
+            if review_history.enabled(batch) and batch.get('repeat_repair_scope_version') and record['cycle']:
+                batch['repeat_scope_context'] = review_history.context_identity(session, state, batch)
             session.save(state)
             return session.view(state)
         if adjudication_only and review['status'] != 'ready':

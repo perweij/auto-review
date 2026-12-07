@@ -90,6 +90,10 @@ if 'requirements' in schema.get('required', []) and 'requirements' not in value:
     value.update(requirements=rows, previous_dispositions=dispositions)
 if 'related_examples' in schema.get('required', []):
     value.setdefault('related_examples', [])
+if 'repeat_repair_basis' in schema.get('required', []) and 'repeat_repair_basis' not in value:
+    plan = json.load(open(root / 'context/approved_specification.json'))['document']
+    value['repeat_repair_basis'] = [dict(blocker=f['id'], clause=plan, input_clause=plan)
+                                    for f in value['findings'] if f['blocking']]
 if 'regression_basis' in schema.get('required', []):
     value.setdefault('regression_basis', [])
 if 'finding_lineage' in schema.get('required', []) and 'finding_lineage' not in value:

@@ -119,6 +119,25 @@ class ContinuationIntegrationTest(unittest.TestCase):
         self.assertIn('requires explicit trust', notices[0])
         self.assertNotIn('Inspect local agent config', notices[0])
 
+    def test_limit_increase_at_review_scope_question_requires_no_new_assessment(self):
+        question = 'Which input formats must recover after a failed import?'
+        def review(session, state, batch, specification):
+            report = self.t.review(session, state, batch, specification)
+            if batch['review_history']['cycles']:
+                return dict(report, status='needs_input', questions=[question])
+            return dict(report, status='changes_requested', findings=['Recover a failed import'])
+        with self.engines(review=review):
+            first = self.run_issue()
+        self.assertEqual('scope_decision', first['stop_reason'], first)
+        comments = list(self.t.f['comments'])
+        with patch('pr_review.issues.assess_issue', side_effect=AssertionError('unchanged scope')), \
+                patch('pr_review.issue_harness.invoke', side_effect=AssertionError('unapproved repair')), \
+                patch('pr_review.acceptance.review_issue', side_effect=AssertionError('unchanged review')):
+            result = dispatch({**self.t.req, 'yolo': True, 'max_repair_cycles': 17})
+        self.assertEqual(('await_answers', 1, 17), (result['next_action'], result['repair_cycles_used'], result['max_repair_cycles']))
+        self.assertEqual([question], result['error']['blocking'])
+        self.assertEqual(comments, self.t.f['comments'])
+
     def engine_stop(self, code, error, guidance):
         from pr_review import review_engine
         incomplete = review_engine.Result({'assessment': 'incomplete', 'summary': 'The environment could not run the tests'},
