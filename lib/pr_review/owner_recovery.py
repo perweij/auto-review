@@ -179,6 +179,8 @@ def regression_citations(batch, target, report):
                        and '\nEvidence: ' + f['evidence'] in text}
     scope = owner_scope.contract(batch)
     revisions = {scope.get(field) for field in ('baseline', 'head', 'base')}
+    if target is batch and batch.get('review_assignment'):
+        revisions.update(r['tree'] for r in batch.get('final_review_rounds', []))
     citations = {}
     for row in rows:
         ref = row['reference']

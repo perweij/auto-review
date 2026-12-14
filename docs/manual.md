@@ -781,6 +781,47 @@ session returned by open/discovery in place of the PR number. `--repo` selects
 among repository remotes. `pr-review owner --help` lists the remaining local
 triage, reply, and explicit resolve/reopen operations.
 
+### Owner review depth
+
+Choose **R** then **d** in the Owner settings menu and save with **S**.
+From the CLI, edit `final_review.depth` in the JSON returned by
+`pr-review owner 123 settings` and save it with
+`pr-review owner 123 settings --settings-file settings.json`.
+For a legacy configuration that omits `final_review`, start with the effective
+final review printed alongside the saved settings.
+
+| Depth | Initial combined review | After a repair |
+|---|---|---|
+| `low` | Check selected feedback, approved criteria and agreed cases | Verify the recorded defects and check for repair regressions |
+| `medium` (default) | Also invite up to three optional input scenarios across reviewers | Same focused verification as low |
+| `max` | Explore other potential defects | Continue exploring on each candidate |
+
+Each new manual or automatic fix saves its depth. Changing the setting affects
+future fixes. Older batches continue with their original exploratory review.
+Verification-only runs, ordinary PR reviews and `fix-issue` use their existing
+policies. Provider reasoning effort and `synthesis_tests` control separate choices.
+
+On low and medium, the first completed assessment freezes the assignment.
+Every repaired tree needs independent verification of the agreed cases and
+the recorded failures. Equivalent evidence can establish the same behavior
+when a scratch reproduction is unavailable. Required repository checks still
+apply. A previously passing case that fails again or a demonstrated regression
+caused by the repair can require more work. Existing correction and maintainer
+decision mechanisms apply to conflicting expectations.
+
+For example, if the repair fixes the recorded import failure but verification
+also uncovers a different, pre-existing failure on another file format, Owner
+can finish with the second problem listed under **Deferred findings**. Expand
+it in the dashboard or open the local execution report for reproduction details
+and the tree where it was observed. Follow-ups require no acknowledgement and
+stay local. An input that worked before the repair and now fails remains a
+regression.
+
+The three optional scenarios are reviewer guidance. Owner assigns two to the
+first slot and one to the second, or all three to a sole reviewer. Depth adds
+no round or spending limit. Required failures continue through the existing
+manual or automatic recovery workflow.
+
 ### Provider settings and verification
 
 Settings have a `fix` and a `review` object, each with `provider`, `model` and

@@ -88,6 +88,13 @@ if 'requirements' in schema.get('required', []) and 'requirements' not in value:
             status = 'open' if any(r['prior_id'] == key for r in rows) else 'resolved'
             dispositions.append(dict(finding_id=key, status=status, evidence='Fixture observation on current candidate', reason='Replayed fixture'))
     value.update(requirements=rows, previous_dispositions=dispositions)
+if 'deferred_findings' in schema.get('required', []):
+    value.setdefault('deferred_findings', [])
+    assignment = json.load(open(root / 'context/review_assignment.json'))
+    for basis in value['repair_basis']:
+        for key, defect in assignment['defects'].items():
+            if basis['scenario'] == defect['scenario']:
+                basis.setdefault('target', key)
 if 'related_examples' in schema.get('required', []):
     value.setdefault('related_examples', [])
 if 'repeat_repair_basis' in schema.get('required', []) and 'repeat_repair_basis' not in value:

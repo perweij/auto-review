@@ -432,7 +432,7 @@ Owner mutation operations:
 
 | Operation | Fields |
 | --- | --- |
-| `settings` | `settings: {fix: {provider,model,effort}, review: {provider,model,effort}, final_review?: {reviewer_slots: [{id,provider,model,effort}, ...], synthesis: {provider,model,effort}, synthesis_tests: "focused"\|"full"}, verification: "focused"}` |
+| `settings` | `settings: {fix: {provider,model,effort}, review: {provider,model,effort}, final_review?: {reviewer_slots: [{id,provider,model,effort}, ...], synthesis: {provider,model,effort}, synthesis_tests: "focused"\|"full", depth?: "low"\|"medium"\|"max"}, verification: "focused"}` |
 | `acknowledge`, `defer`, `restore`, `handled` | Distinct `items` array |
 | `reply` | Original feedback `item`, nonempty `body` |
 | `edit` | `reply` or `replies`, nonempty `body` |
@@ -445,6 +445,27 @@ slots, processing choice and `synthesis_tests` initialize `final_review`, the
 configuration of the shared review engine (one or two slots, the same provider
 allowed). Choices are subsequently independent and validated against fresh CLI
 metadata before execution. Metadata selection uses the existing `models` command.
+
+Standalone Owner fixes accept optional `final_review.depth` with values `low`,
+`medium` (default for new batches) and `max`. The session's effective value is
+for future fixes. A batch pins `review_depth` at creation. Its effective settings
+retain this choice across provider changes. A depth-only edit does not set
+`settings_pending`. Batches predating this option keep exploratory review.
+Verification-only runs and the issue harness do not use the setting.
+
+The Owner view exposes `review_phase` for fixes. Low and medium start in
+`discovery` and switch to `verification` after the first completed assessment.
+Max uses `exploration` throughout. The bounded modes save `review_assignment`
+with the discovery tree, round, selected items, cases and individual defects
+linked to requirement history. Subsequent repair bases identify a recorded
+defect, failed case, failed required check or demonstrated repair regression.
+
+The optional batch array `deferred_findings` stores confirmed incidental defects
+outside the frozen assignment. Entries include `id`, `batch`, `url`, `tree`,
+`title`, `severity`, `description`, `reason`, `evidence` and available `locations`,
+`expected`, `observed` and `reproducer`. These local follow-ups are distinct from
+speculative observations and maintainer release decisions. They do not schedule
+repairs, prompt for a decision or create forge issues.
 
 `final_review` is optional. A saved value or settings file without it stays valid
 and single-reviewer: its `review` choice is both the only slot (`reviewer-1`) and the

@@ -391,6 +391,14 @@ def _invoke(session, state, batch, role, context, failed_resume=None):
                              "A single command may cover all three. Give expected and observed results in checks, and "
                              "use the evidence to revise a failing candidate in this call. Identify missing prerequisites "
                              "or source-only evidence explicitly. Keep the checks within the selected requirements.\n")
+        if (batch.get('auto_commit') and batch.get('review_depth')
+                and 'scope' in context and any(entry.get('status') == 'open' and
+                    entry.get('relationship') in ('continued', 'another_example') for entry in
+                    context.get('review_findings', {}).get('requirement_history', {}).values())):
+            instructions += ("The same assigned behavior still fails. Identify the shared cause across attempts, "
+                             "inspect related implementation paths and repair the general rule within this assignment. "
+                             "Check previous failures alongside legitimate passing behavior. Prefer regression coverage "
+                             "that exercises the common rule. Keep deferred examples outside the repair.\n")
         if context.get('strategy_change'):
             instructions += ("Follow the different approach in strategy_change. Apply its common-cause diagnosis and "
                              "verify its distinguishing behavior on your actual candidate before returning. "

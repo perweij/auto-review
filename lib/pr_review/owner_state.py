@@ -3,6 +3,7 @@ import copy
 import re
 from pathlib import Path
 
+from . import owner_depth
 from .common import ApiError, digest, git, locked, now, read_json, require_text, state_root
 from .repository import Repository, normalize_remote
 from .settings import (derive_final_review, final_review_from, resolve as resolve_reviewer_settings,
@@ -52,6 +53,11 @@ def validate_settings(value):
             result.pop(role)
     if value.get("final_review") is not None:
         result["final_review"] = validate_final_review(value["final_review"])
+        if "depth" in value["final_review"]:
+            depth = value["final_review"]["depth"]
+            if depth not in ("low", "medium", "max"):
+                raise ApiError("invalid_request", "Owner final_review.depth must be low, medium or max.")
+            result["final_review"]["depth"] = depth
     return result
 
 
@@ -81,7 +87,10 @@ def update_recovery_settings(settings, current):
 
 def execution_settings(settings):
     """Effective model choices of a batch, excluding the always-current supervisor settings."""
-    return {key: value for key, value in effective_settings(settings).items() if key not in RECOVERY_SETTINGS}
+    effective = effective_settings(settings)
+    # Depth is selected once, independently of resumable provider choices.
+    effective.get("final_review", {}).pop("depth", None)
+    return {key: value for key, value in effective.items() if key not in RECOVERY_SETTINGS}
 
 
 def settings_differ(saved, current):
@@ -111,7 +120,7 @@ def settings_change(before, after):
 
 def issue_settings(settings):
     """Effective harness and acceptance choices, excluding unused task checks."""
-    effective = effective_settings(settings)
+    effective = execution_settings(settings)
     return {key: effective[key] for key in ('fix', 'final_review')}
 
 
@@ -415,9 +424,16 @@ class OwnerSession:
                 comment["display_body"] = feedback_body(comment["body"])
         # Display what will actually run, including for legacy sessions and frozen batches.
         result["effective_settings"] = effective_settings(result["settings"])
+        if not result.get("issue_workflow") and result["effective_settings"].get("final_review"):
+            result["effective_settings"]["final_review"].setdefault("depth", "medium")
         for batch in result["batches"]:
             if isinstance(batch.get("settings"), dict) and "review" in batch["settings"]:
                 effective = batch["effective_settings"] = effective_settings(batch["settings"])
+                if effective.get("final_review"):
+                    effective["final_review"].pop("depth", None)
+                    if not batch.get("verify_only") and batch.get("execution_kind") != "issue_harness":
+                        effective["final_review"]["depth"] = batch.get("review_depth", "max")
+                        batch["review_phase"] = owner_depth.phase(batch)
                 if batch.get('execution_kind') != 'issue_harness' and batch.get('status') in ('paused', 'interrupted', 'running'):
                     update_recovery_settings(effective, result['settings'])
                     effective.setdefault('recovery', dict(batch['settings']['review'], inherited=True))

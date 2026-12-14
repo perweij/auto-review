@@ -2,6 +2,17 @@
 
 Deferred follow-ups that are smaller than [roadmap](roadmap.md) items.
 
+## Create issues from deferred Owner findings
+
+Offer a post-completion action in the Owner dashboard and CLI to select one or
+more `deferred_findings`, preview and edit each issue title and body, and confirm
+the destination before creation. Include the originating PR and revision,
+expected and observed behavior, evidence, locations and reproduction steps.
+Review local paths and sensitive output before publication. Save each resulting
+issue URL against its batch and local finding ID. Reconcile uncertain submissions
+before retrying so a partial failure cannot create duplicates. Keep this action
+independent of fix completion, automatic commits and reply publication.
+
 ## Keep finished final-review stages across Owner model changes
 
 A stopped interactive Owner batch now resumes with changed provider, model or effort

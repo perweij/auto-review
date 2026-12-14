@@ -168,6 +168,16 @@ def render(data, bounded=False, directory=None):
                      'This is a local execution snapshot; it does not establish that changes were pushed or replies published.', '']
     text += [f"- {safe(r['role'])}: {r['seconds']/60:.1f} minutes" for r in sorted(rows, key=lambda r: r['seconds'], reverse=True)[:3]]
     owner = data.get('owner', {})
+    if owner.get('review_depth'):
+        text += ['', f"Final review · {safe(owner['review_depth'])} · {safe(owner['review_phase'])}"]
+    if not bounded and owner.get('deferred_findings'):
+        text += ['', '## Deferred findings', '']
+        for item in owner['deferred_findings']:
+            text += [f"### {safe(item['title'])} · {safe(item['severity'])}", '',
+                     f"Local ID {safe(item['id'])} · tree {safe(item['tree'])}", '']
+            for key in ('reason', 'description', 'locations', 'expected', 'observed', 'reproducer', 'evidence'):
+                if item.get(key):
+                    text += [f"**{key.title()}**", '', '<pre>' + html.escape(item[key]) + '</pre>', '']
     if owner.get('release_question'):
         text += ['', 'Pending release decision', '', safe(owner['release_question'])]
     if owner.get('release_answers'):

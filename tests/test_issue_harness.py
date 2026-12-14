@@ -72,6 +72,8 @@ class ExecutionTest(unittest.TestCase):
         self.assertEqual(['fix', 'review'], [r for r, _ in self.calls])
         self.assertEqual('ready', batch['status'])
         self.assertEqual(1, batch['review_engine'])
+        self.assertNotIn('review_depth', batch)
+        self.assertNotIn('repair_scope', batch)
         self.assertTrue(batch['commit_progress']['complete'])
         self.assertTrue(owner_contracts.current(batch))
         batch['final_tree'] = 'changed'

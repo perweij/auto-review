@@ -336,6 +336,60 @@ class OwnerEngineTest(ScriptedProviders, unittest.TestCase):
         self.assertEqual(2, self.synthesis_runs())
         self.assertTrue((Path(batch_path(self)) / 'integration.txt').exists())
 
+    def test_medium_freezes_once_and_completes_with_an_incidental_defect(self):
+        from pr_review.owner_reports import root
+        from pr_review.session_report import render
+        self.verdict('changes_requested', findings=[finding('F1', blocking=True, source='new')])
+
+        class Repairs(list):
+            def append(inner, value):
+                super().append(value)
+                self.assertIn('up to 3 optional', self.stdin_copy.read_text())
+                self.verdict(findings=[finding('F2', source='new'),
+                                       finding('F3', source='new', validity='UNVERIFIED')])
+                raw = json.loads(self.result_file.read_text())
+                extra = dict(finding='F2', expected='Read earlier files', observed='Skipped the first record',
+                             locations='reader.py:42', reproducer='Run the archived record fixture.')
+                raw['deferred_findings'] = [extra, extra, dict(extra, finding='F3')]
+                self.result_file.write_text(json.dumps(raw))
+
+        self.repairs = Repairs()
+        batch = self.f.start(auto_commit=True)['batches'][-1]
+        self.assertEqual('complete', batch['commit_execution']['status'])
+        self.assertEqual(('medium', 'verification'), (batch['review_depth'], batch['review_phase']))
+        self.assertEqual(2, self.synthesis_runs())
+        self.assertEqual(['R1-F1'], list(batch['review_assignment']['defects']))
+        self.assertEqual('resolved', batch['review']['requirement_history']['R1-F1']['status'])
+        self.assertIn('Verification only', self.stdin_copy.read_text())
+        deferred, = batch['deferred_findings']
+        self.assertEqual('Finding F2', deferred['title'])
+        self.assertEqual(batch['final_tree'], deferred['tree'])
+        self.assertEqual([], self.base.posts)
+        report = (root(self.session, batch) / 'reports/session.md').read_text()
+        self.assertIn('Deferred findings', report)
+        self.assertIn(deferred['reproducer'], report)
+        local = json.loads((root(self.session, batch) / 'reports/session.json').read_text())
+        self.assertEqual([deferred], local['owner']['deferred_findings'])
+        self.assertNotIn(deferred['reproducer'], render(local, bounded=True))
+        self.assertTrue(owner_contracts.current(batch))
+
+    def test_review_depth_is_pinned_across_resume_and_only_affects_new_fixes(self):
+        settings = self.change_settings(lambda s: s['final_review'].update(depth='low'))
+        self.assertEqual('low', settings['final_review']['depth'])
+        self.verdict('incomplete')
+        batch = self.f.start()['batches'][-1]
+        self.assertNotIn('review_assignment', batch)
+        self.assertIn('Do not invent additional', self.stdin_copy.read_text())
+        self.change_settings(lambda s: s['final_review'].update(depth='max'))
+        self.assertFalse(self.session.view()['batches'][-1].get('settings_pending'))
+        self.verdict()
+        resumed = self.f.start(batch=batch['id'])['batches'][-1]
+        self.assertEqual('low', resumed['effective_settings']['final_review']['depth'])
+        self.assertEqual('ready', resumed['status'])
+        self.assertNotIn('settings_transitions', resumed)
+        with self.assertRaisesRegex(ApiError, 'depth'):
+            self.change_settings(lambda s: s['final_review'].update(depth='unbounded'))
+
     def test_final_formatter_repair_reaches_review_and_auto_commit(self):
         from pr_review.processes import Result
         self.verdict('changes_requested', findings=[finding('F1', blocking=True, source='new')])
@@ -380,6 +434,8 @@ class OwnerEngineTest(ScriptedProviders, unittest.TestCase):
         view = self.f.start(verify_only=True)
         batch = view['batches'][-1]
         self.assertTrue(batch['verify_only'])
+        self.assertNotIn('review_depth', batch)
+        self.assertIn('repair_scope', batch)
         self.assertEqual('paused', batch['status'])
         self.assertEqual([], self.repairs)
         self.assertEqual(1, self.counts()['synthesis'])

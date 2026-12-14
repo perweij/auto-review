@@ -4,7 +4,7 @@ from datetime import datetime
 import re
 import uuid
 
-from . import owner_recovery, owner_release, owner_scope
+from . import owner_depth, owner_recovery, owner_release, owner_scope
 from .forge_context import owner_change
 
 from . import usage, owner_reports, session_trace
@@ -996,6 +996,8 @@ def final_review(session, state, batch):
             data['disputed_implementation'] = dict(summary=report['summary'], blocking=report.get('blocking', []),
                 failed_cases=[r for r in report['case_results'] if r['status'] == 'failed'])
         data["scope"] = "Review the combined diff and all completed outcomes, including interactions between tasks. For approved issues, verify the entire approved plan and every acceptance criterion, not just individual step outcomes."
+        if owner_depth.bounded(batch):
+            data["scope"] = owner_depth.scope(batch.get('review_assignment'))
         if batch.get("review", {}).get("complete") is False:
             data["previous_incomplete_review"] = batch["review"]
         # Final verification runs the shared review engine; per-task checks above
@@ -1454,6 +1456,8 @@ def _execute(session, state, request):
                          "plans": [], "attempts": [], "repairs": 0, "status": "planning"}
                 if not is_harness:
                     batch['reuse_fixer'] = state.get('reuse_fixer', True)
+                    if not batch['verify_only']:
+                        batch['review_depth'] = batch['settings'].get('final_review', {}).get('depth', 'medium')
                     change = owner_change(state)
                     batch['repair_scope'] = dict(version=1, baseline=baseline, head=remote,
                         base=change['target']['head'], pr=state.get('metadata', {}).get('body', ''),

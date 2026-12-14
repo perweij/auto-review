@@ -1383,6 +1383,7 @@
 (ert-deftest owner/settings-final-choices-round-trip-and-slots-are-independent ()
   (owner-test-settings
    (magit-auto-review-owner-settings-toggle)
+   (magit-auto-review-owner-settings-depth "low")
    (magit-auto-review-owner-settings--set 'second_effort "low")
    (magit-auto-review-owner-settings--set 'synthesis_effort "medium")
    (magit-auto-review-owner-settings--set 'tests_policy "full")
@@ -1392,10 +1393,25 @@
      (should (= 2 (length (alist-get 'reviewer_slots final))))
      (should (equal "low" (alist-get 'effort (cadr (alist-get 'reviewer_slots final)))))
      (should (equal "medium" (alist-get 'effort (alist-get 'synthesis final))))
-     (should (equal "full" (alist-get 'synthesis_tests final))))
+     (should (equal "full" (alist-get 'synthesis_tests final)))
+     (should (equal "low" (alist-get 'depth final))))
    (magit-auto-review-owner-settings-toggle)
    (should (= 1 (length (alist-get 'reviewer_slots (magit-auto-review-owner-settings--final)))))
    (should (equal "medium" (alist-get 'effort (alist-get 'synthesis (magit-auto-review-owner-settings--final)))))))
+
+(ert-deftest owner/deferred-findings-are-inspectable-without-a-decision ()
+  (owner-test-buffer
+   (let* ((view (owner-test-view)) (batch (car (alist-get 'batches view))))
+     (setf (alist-get 'review_phase batch) "verification"
+           (alist-get 'review_depth batch) "medium"
+           (alist-get 'deferred_findings batch)
+           '(((id . "example") (severity . "High") (title . "Other input")
+              (reproducer . "Start from an empty collection.")))
+           (car (alist-get 'batches view)) batch)
+     (magit-auto-review-owner--accept view)
+     (should (string-match-p "Final review · medium · verification" (buffer-string)))
+     (should (string-match-p "Deferred findings (1)" (buffer-string)))
+     (should (string-match-p "Start from an empty collection" (buffer-string))))))
 
 (ert-deftest owner/settings-cancel-discards-and-no-change-save-never-mutates ()
   (owner-test-settings

@@ -87,6 +87,7 @@ def validate(rows, blockers, scope, keys, *, require_reproducer=False):
     references = {'feedback': set(keys),
                   'regression': {scope.get(k) for k in ('baseline', 'base', 'head')},
                   'requirement': {k for k in ('pr', 'plan') if scope.get(k)}}
+    references['regression'].update(scope.get('comparison_trees', []))
     required = {a['id']: a['behavior'] for a in scope.get('decisions', []) if a['choice'] == 'require'}
     references['requirement'].update(required)
     seen = set()

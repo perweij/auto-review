@@ -78,6 +78,14 @@
           (alist-get 'final_review magit-auto-review-owner-settings--draft) final))
   (magit-auto-review-refresh-choices))
 
+(defun magit-auto-review-owner-settings-depth (depth)
+  "Choose DEPTH for new Owner fixes."
+  (interactive (list (completing-read "Final review depth for new fixes: "
+                                      '("low" "medium" "max") nil t)))
+  (let ((final (magit-auto-review-owner-settings--final)))
+    (setf (alist-get 'depth final) depth
+          (alist-get 'final_review magit-auto-review-owner-settings--draft) final)))
+
 (defun magit-auto-review-owner-settings-copy-batch ()
   "Revert the draft to the batch's saved settings, without saving or resuming."
   (interactive)
@@ -121,9 +129,17 @@
 
 (defun magit-auto-review-owner-settings--batch-hint (draft batch)
   "Describe how DRAFT affects resuming BATCH, which has its own saved settings."
-  (let ((saved (alist-get 'settings batch))
+  (let ((unchanged (equal draft (alist-get 'settings batch)))
+        (saved (copy-tree (alist-get 'settings batch) t))
+        (draft (copy-tree draft t))
         (recovery-setting (lambda (entry) (memq (car entry) '(recovery recovery_limit_seconds)))))
-    (cond ((equal draft saved) "matches saved settings")
+    (dolist (settings (list saved draft))
+      (when (alist-get 'final_review settings)
+        (setf (alist-get 'final_review settings)
+              (assq-delete-all 'depth (alist-get 'final_review settings)))))
+    (cond (unchanged "matches saved settings")
+          ((equal draft saved) (format "matches saved providers · batch depth %s"
+                                       (or (alist-get 'review_depth batch) "max")))
           ((equal (cl-remove-if recovery-setting draft) (cl-remove-if recovery-setting saved))
            "recovery settings can change on resume")
           ((equal (alist-get 'status batch) "ready") "verified; changes apply to new batches")
@@ -218,6 +234,9 @@
     (lambda () (interactive) (setq magit-auto-review-owner-settings--reuse (not magit-auto-review-owner-settings--reuse)))
     :transient t)
    ("x" "Add/remove reviewer 2" magit-auto-review-owner-settings-toggle :transient t)
+   ("d" (lambda () (format "Review depth for new fixes: %s"
+                           (or (alist-get 'depth (magit-auto-review-owner-settings--final)) "medium")))
+    magit-auto-review-owner-settings-depth :transient t)
    ("t" (lambda () (format "Synthesis tests: %s" (alist-get 'synthesis_tests (magit-auto-review-owner-settings--final))))
     (lambda () (interactive) (magit-auto-review--choice-open 'tests_policy)) :transient t)
    ("b" "Revert to saved batch settings" magit-auto-review-owner-settings-copy-batch :transient t)
