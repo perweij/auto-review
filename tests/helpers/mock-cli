@@ -69,8 +69,9 @@ if [[ $tool == gh ]]; then
             head=$(git --git-dir="$FIXTURE/remote.git" rev-parse refs/pull/7/head)
             base=$(git --git-dir="$FIXTURE/remote.git" rev-parse refs/heads/main)
             base=${MOCK_PR_BASE_SHA:-$base}
-            jq -nc --arg head "$head" --arg base "$base" --arg author "${MOCK_AUTHOR:-author}" --arg state "${MOCK_PR_STATE:-OPEN}" --arg host "${MOCK_HOST:-github.com}" \
-                '{number:7,title:"A useful change",body:"PR description",url:("https://"+$host+"/org/repo/pull/7"),state:$state,isDraft:false,baseRefName:"main",baseRefOid:$base,headRefName:"feature",headRefOid:$head,isCrossRepository:true,author:{login:$author}}'
+            jq -nc --arg head "${MOCK_PR_HEAD_SHA:-$head}" --arg base "$base" --arg author "${MOCK_AUTHOR:-author}" --arg state "${MOCK_PR_STATE:-OPEN}" --arg host "${MOCK_HOST:-github.com}" \
+                --argjson fork "${MOCK_PR_FORK:-true}" \
+                '{number:7,title:"A useful change",body:"PR description",url:("https://"+$host+"/org/repo/pull/7"),state:$state,isDraft:false,baseRefName:"main",baseRefOid:$base,headRefName:"feature",headRefOid:$head,isCrossRepository:$fork,author:{login:$author}}'
         else echo 'Rendered discussion'; fi
     elif [[ $1 == api ]]; then
         endpoint=''; post=false; commit=''; event=''; body=''

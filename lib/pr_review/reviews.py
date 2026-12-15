@@ -155,11 +155,13 @@ class Review(Store):
     def snapshot(self, pr):
         if self.manifest.get('snapshot_update'):
             self.finish_snapshot_update()
+        head_ref = self.repo.forge.head_ref(self.repo.pr)
+        retry_source = None
         for attempt in range(2):
             branch = pr['target']['branch']
             source = 'refs/heads/' + branch if pr['state'] == 'open' else pr['target']['head']
             self.repo.git('fetch', '--no-tags', '--refmap=', '--no-write-fetch-head', self.repo.remote,
-                          f'+{self.repo.forge.head_ref(self.repo.pr)}:{self.repo.head_ref}', f'+{source}:{self.repo.base_ref}')
+                          f'+{head_ref}:{self.repo.head_ref}', f'+{source}:{self.repo.base_ref}')
             pr = forge_context.read_change(self.repo)
             head = self.repo.git('rev-parse', self.repo.head_ref).stdout.strip()
             base = self.repo.git('rev-parse', self.repo.base_ref).stdout.strip()
@@ -172,14 +174,27 @@ class Review(Store):
                 refs = self.repo.git('ls-remote', '--refs', self.repo.remote, ref).stdout.splitlines()
                 expected_base = next((line.split()[0] for line in refs
                                       if len(line.split()) == 2 and line.split()[1] == ref), None)
-            if head == pr['source']['head'] and base == expected_base and branch == pr['target']['branch']:
+            same_source = retry_source is None or (
+                pr['state'] == 'open' and not pr.get('cross_project') and pr['source'] == retry_source)
+            if same_source and head == pr['source']['head'] and base == expected_base and branch == pr['target']['branch']:
                 break
             say(f'Warning: PR refs changed during setup (attempt {attempt+1}); refreshing snapshot; '
                 f'fetched head={head}, base={base}, base_branch={branch}; '
                 f'metadata head={pr["source"]["head"]}, base={pr["target"]["head"]}, '
                 f'base_branch={pr["target"]["branch"]}, state={pr["state"]}; expected_base={expected_base}')
+            # GitHub's synthetic pull ref can lag after a branch sync. Never
+            # substitute a same-named branch in the target repository for a fork.
+            if (attempt == 0 and head != pr['source']['head'] and pr['state'] == 'open'
+                    and self.repo.project.forge == 'github' and not pr.get('cross_project')
+                    and pr['source'].get('project') == self.repo.project.saved() and pr['source'].get('branch')):
+                retry_source = pr['source']
+                head_ref = 'refs/heads/' + retry_source['branch']
+                self.repo.git('check-ref-format', head_ref)
+                say(f'Retrying with the same-repository source branch {head_ref} and fresh PR metadata.')
         else:
-            raise ApiError('snapshot_changed', 'Could not establish a consistent snapshot after retry')
+            raise ApiError('snapshot_changed', 'Could not establish a consistent snapshot after retry. '
+                           f'Fetched {head_ref} at {head}, PR head {pr["source"]["head"]}. '
+                           f'Fetched base {branch} at {base}, expected {pr["target"]["branch"]} at {expected_base}.')
         snapshot = dict(head=head, base=base, merge_base=self.repo.git('merge-base', head, base).stdout.strip(), base_branch=branch)
         old = self.manifest.get('snapshot', {})
         if old and any(old[k] != snapshot[k] for k in ('head', 'merge_base')):
