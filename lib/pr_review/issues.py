@@ -1263,8 +1263,12 @@ def dispatch(request):
                 if flow.base_movement_notice():
                     body += '\n\n' + flow.base_movement_notice()
                 for blocker in exc.details.get('verification_blockers', []):
-                    body += ('\n\nVerification blocked: ' + blocker['command'] + '\n' + blocker['reason']
-                             + '\nManual verification: ' + blocker['manual_command'])
+                    body += '\n\nVerification blocked: ' + blocker['command'] + '\n' + blocker['reason']
+                    receipt = exc.details.get('matching_receipts', {}).get(blocker['command'])
+                    if receipt and blocker.get('category') in ('evidence', 'policy'):
+                        body += '\nInspect the matching controller receipt (SHA-256 ' + receipt + ') against this open requirement.'
+                    else:
+                        body += '\nManual verification: ' + blocker['manual_command']
                 if exc.details.get('environment_failures'):
                     body = ('Verification environment setup failed for ' + ', '.join(exc.details['environment_failures'])
                             + '. Inspect the local verification report and resume after addressing the failure.')

@@ -396,7 +396,11 @@ class IssueAdapter(AcceptanceAdapter):
         from . import issue_verification
         issue_verification.recover(session, state, batch)
         self.controller_references = issue_verification.references(batch)
-        self.controller_index = issue_verification.index(batch)
+        scope = None
+        if self.controller_references:
+            from .specification import handoff
+            scope = issue_verification.receipt_scope(batch, handoff(session, state)['locator'])
+        self.controller_index, self.command_receipts = issue_verification.read_receipts(batch, scope)
         self.evidence_references = test_evidence.references(batch)
         self.evidence_index = test_evidence.index(self.evidence_references)
         self.evidence_versioned = any(a.get('test_evidence_version') == test_evidence.VERSION
@@ -437,6 +441,7 @@ class IssueAdapter(AcceptanceAdapter):
                                                        'bundles': self.evidence_index}
         if self.controller_index:
             context['controller_verification'] = {'epoch': self.batch.get('review_reruns', {}).get('synthesis'),
+                                                  'current_commands': self.command_receipts,
                                                   'records': self.controller_index}
         if self.history_versioned:
             previous = self.history_input['rounds'][-1]['candidate'] if self.history_input['rounds'] else None
@@ -490,7 +495,14 @@ class IssueAdapter(AcceptanceAdapter):
                 'Record unresolved verification limitations in verification_blockers, with category, command,')
             content = content.replace('reason (including observed error and required environment), and manual_command.',
                 'reason (including the concrete missing evidence, observed failure or policy restriction), and manual_command.')
-            atomic_bytes(path, content.encode() + b'\n' + prompt('acceptance-issue-evidence.txt').encode())
+            guidance = prompt('acceptance-issue-evidence.txt')
+            if self.controller_index:
+                guidance += ('\nLook up each required literal command in controller_verification.current_commands. '
+                             'These passing receipts match this tree, baseline, approved specification, profile and epoch. '
+                             'Other successful records are historical. Read the referenced logs if the output tails do '
+                             'not establish which assertions ran. If a matching receipt leaves a requirement open, '
+                             'identify the specific missing observation.')
+            atomic_bytes(path, content.encode() + b'\n' + guidance.encode())
 
         if self.history_versioned:
             path = run.path / 'prompts/synthesis-prompt.txt'

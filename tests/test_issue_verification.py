@@ -72,6 +72,53 @@ class VerificationRecoveryTest(ScriptedProviders, unittest.TestCase):
         self.assertEqual(receipt['expanded_argv'], ['python3', '-m', 'unittest', 'test_verification_case'])
         self.assertEqual(len(receipt['environment_profile_hash']), 64)
 
+    def test_persistent_missing_command_points_to_receipt_without_another_run(self):
+        with patch('pr_review.issue_harness.invoke', side_effect=self.fix), \
+                patch('pr_review.issue_verification.approved_commands', return_value={self.command_text}), \
+                self.assertRaises(ApiError) as caught:
+            self.f.start(issue_harness=True)
+        error = caught.exception
+        self.assertEqual('review_incomplete', error.code)
+        self.assertEqual('inspect_verification_receipts', error.details['next_action'])
+        batch = self.last()
+        receipt, = issue_verification.index(batch)
+        self.assertEqual({self.command_text: receipt['sha256']}, error.details['matching_receipts'])
+        context = Path(error.details['artifact']).parent.parent / 'context/controller_verification.json'
+        match = json.loads(context.read_text())['current_commands'][self.command_text]
+        self.assertEqual(receipt['sha256'], match['sha256'])
+        self.assertIn('Ran 1 test', match['output_tail']['stderr'])
+        self.assertEqual([], batch['review_history']['cycles'])
+        self.assertEqual(1, len(self.turns))
+        self.assertEqual(2, sum(line.startswith('synthesis cwd=') for line in self.marks.read_text().splitlines()))
+
+    def test_command_receipt_requires_the_original_verification_context(self):
+        state, batch = self.pending()
+        self.collect(state, batch)
+        locator = issue_verification.specification.handoff(self.session, state)['locator']
+        def commands(b, loc):
+            scope = issue_verification.receipt_scope(b, loc)
+            return issue_verification.read_receipts(batch, scope)[1]
+        self.assertIn(self.command_text, commands(batch, locator))
+        for field, value in [('revision', locator['revision'] + 1), ('sha256', 'other-content')]:
+            with self.subTest(field=field):
+                self.assertFalse(commands(batch, {**locator, field: value}))
+        for field, value in [('checkpoint', {'tree': 'other-tree'}), ('baseline', 'other-base'),
+                             ('review_reruns', {'synthesis': 'retry'}),
+                             ('environment_profile', {'version': 1, 'projects': {'root': {'directory': '.'}}})]:
+            with self.subTest(field=field):
+                self.assertFalse(commands({**batch, field: value}, locator))
+
+        # A newly approved revision on the identical tree can require the same command.
+        from pr_review import owner_import
+        owner_import.from_issue(self.session,
+            {'revision': locator['revision'] + 1, 'body': f'## Tests\nRun `{self.command_text}`.', 'acceptance': ['Pass']},
+            {'title': 'Updated plan', 'html_url': 'https://github.com/org/repo/issues/12'}, 'workflow')
+        state = self.session.load()
+        batch = state['batches'][-1]
+        self.assertTrue(self.collect(state, batch))
+        self.assertFalse(self.collect(state, batch))
+        self.assertEqual(2, len(issue_verification.index(batch)))
+
     def test_outstanding_approved_check_is_collected_before_repairing_a_defect(self):
         defect = finding('F1', blocking=True, source='new')
         collect = issue_verification.collect
@@ -446,6 +493,8 @@ class VerificationRecoveryTest(ScriptedProviders, unittest.TestCase):
         self.assertTrue(self.collect(state, batch))
         record = issue_verification.index(batch)[0]
         self.assertEqual(('failed', 1, 'verified'), (record['status'], record['exit_code'], record['source_check']))
+        self.assertEqual({}, issue_verification.matching_blockers(self.session, state, batch,
+                         [{'command': self.command_text, 'category': 'evidence'}]))
         self.assertFalse(self.collect(state, batch))
         extra = self.command_text + ' -v'
         with patch('pr_review.issue_verification.approved_commands', return_value={self.command_text, extra}):

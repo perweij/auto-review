@@ -1147,13 +1147,24 @@ retain their existing inputs and behavior.
 For versioned issue execution, evidence/policy blockers with no repairable findings
 can trigger controller verification of supported argv-only commands explicitly
 quoted in the approved specification. `controller_verification` in synthesis
-context contains `epoch` and `records`. Each record identifies the candidate tree
+context contains `epoch`, `records`, and `current_commands`. Each record identifies the candidate tree
 and bridge commit, exact argv and environment overrides, disposable checkout,
 status, numeric exit code (or null), elapsed time, `source_check`, and hashed
 stdout/stderr artifacts. `source_check: verified` means the controller selected
 and checked that candidate at launch and found no tracked changes afterward; it
 is not an immutable-filesystem or hostile-process attestation. A successful
 matching record supplies the source provenance absent from provider telemetry.
+
+`current_commands` maps each exact command to its passing receipt's `manifest`,
+`sha256`, `exit_code`, and `output_tail` for stdout and stderr (up to 768
+source bytes each). Lookup matches the tree, baseline, approved specification
+revision and SHA-256, environment profile identity and synthesis epoch. The
+controller verifies the complete logs before exposing either tail. If review
+still reports missing evidence, `review_incomplete` includes the matching
+command digests in `matching_receipts`. When every remaining blocker has a
+matching receipt, `next_action` is `inspect_verification_receipts`.
+The execution trace records a `verification_receipt_matched` decision when a
+review still names a check with a passing receipt after collection.
 
 The batch retains `verification_runs` and immutable result references. Durable
 intent precedes command execution; an interrupted intent recovers as unknown

@@ -1696,12 +1696,18 @@ Checks run in the host or container environment in a disposable checkout.
 
 There are at most six commands and 30 minutes total per candidate and explicit
 verification round, with 16 MiB of combined output per command. Existing active
-runtime limits and cancellation still apply. Each command is attempted once;
-failures, timeouts and interrupted executions are retained, not automatically
-retried. A plain resume reuses recorded evidence. After resolving an environment
+runtime limits and cancellation still apply. A command already attempted under
+the current plan and environment is reused within that allowance.
+A plain resume retains failures, timeouts and interrupted executions. After resolving an environment
 problem, `--rerun-review synthesis` explicitly permits a new bounded verification
 round on the same candidate. Source changes naturally require fresh evidence.
 Unsupported or unapproved checks remain concrete verification blockers.
+
+Before requesting another check, issue synthesis receives a command lookup
+with the matching receipt, exit status, and a short excerpt from each verified
+log. If synthesis still needs evidence for the same command, the stop notice
+identifies the receipt by SHA-256. Inspect its full logs against the specific
+open requirement, for example whether a required test ran or was skipped.
 
 The coordinator retains approval and eligibility checks, isolated worktrees,
 source/Git integrity checks, exact final-tree verification, journaled commits and

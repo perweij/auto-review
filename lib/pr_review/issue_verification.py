@@ -154,16 +154,30 @@ def _read(path, limit=MAX_LOG_BYTES):
     return test_evidence._read(path.parent, path.name, limit)
 
 
-def index(batch):
-    """Check frozen receipts and log bytes before exposing them to synthesis."""
-    import json
+def receipt_scope(batch, locator):
+    from .environment import identity
+    return (batch['checkpoint']['tree'], batch['baseline'], batch.get('review_reruns', {}).get('synthesis'),
+            locator['revision'], locator['sha256'], identity(batch.get('environment_profile')))
+
+
+def _record_scope(value):
+    candidate, spec = value.get('candidate') or {}, value.get('specification') or {}
+    return (candidate.get('tree'), candidate.get('baseline'), value.get('epoch'), spec.get('revision'),
+            spec.get('sha256'), value.get('environment_profile_hash'))
+
+
+def read_receipts(batch, scope=None):
+    """Verify the complete index and extract small results for exact-context command lookups."""
     result = []
+    commands = {}
     for ref in references(batch):
         try:
             raw = _read(ref['manifest'])
             if hash_bytes(raw) != ref['sha256']:
                 raise ValueError('manifest hash changed')
             value = json.loads(raw)
+            current = scope is not None and _record_scope(value) == scope
+            tails = {}
             for name in ('stdout', 'stderr'):
                 artifact = value.get(name)
                 if artifact:
@@ -171,10 +185,37 @@ def index(batch):
                     if hash_bytes(data) != artifact['sha256'] or len(data) != artifact['bytes']:
                         raise ValueError('log bytes changed')
                     artifact['path'] = str(Path(ref['manifest']).parent / artifact['path'])
+                    if current:
+                        tails[name] = data[-768:].decode(errors='replace')
+            if current:
+                command = value['command']
+                commands.pop(command, None)
+                if (value.get('status') == 'completed' and value.get('exit_code') == 0
+                        and value.get('source_check') == 'verified' and len(tails) == 2):
+                    commands[command] = {'sha256': ref['sha256'], 'manifest': ref['manifest'],
+                                         'exit_code': 0, 'output_tail': tails}
             result.append({**value, 'manifest': ref['manifest'], 'sha256': ref['sha256']})
         except (OSError, ValueError, KeyError, TypeError) as exc:
             raise ApiError('test_evidence_integrity', f'Controller verification evidence changed: {exc}') from exc
-    return result
+    return result, commands
+
+
+def index(batch):
+    return read_receipts(batch)[0]
+
+
+def matching_blockers(session, state, batch, blockers):
+    requested = {b['command'] for b in blockers if b.get('category') in ('evidence', 'policy')}
+    if not requested:
+        return {}
+    epoch = batch.get('review_reruns', {}).get('synthesis')
+    candidates = [r for r in batch.get('verification_runs', []) if r['command'] in requested
+                  and r['tree'] == batch['checkpoint']['tree'] and r.get('epoch') == epoch]
+    if not candidates:
+        return {}
+    scope = receipt_scope(batch, specification.handoff(session, state)['locator'])
+    _, commands = read_receipts({'verification_runs': candidates}, scope)
+    return {cmd: receipt['sha256'] for cmd, receipt in commands.items() if cmd in requested}
 
 
 def _finish(session, state, record, value):
@@ -216,15 +257,21 @@ def collect(session, state, batch, blockers, *, snapshot=None, allowance=MAX_SEC
     store = 'candidate_checks' if snapshot else 'verification_runs'
     records = batch.setdefault(store, [])
     changed = recover(session, state, batch, store)
-    index(batch)
+    locator = specification.handoff(session, state)['locator']
+    scope = None if snapshot else receipt_scope(batch, locator)
+    receipts = index(batch)
     epoch = batch.get('review_reruns', {}).get('synthesis')
     current = [r for r in records if r['tree'] == tree and r.get('epoch') == epoch and (not snapshot or r.get('identity') == identity and not r.get('snapshot_changed'))]
+    # Keep old attempts charged to this allowance even if their plan or profile changed.
+    attempted = {r['command'] for r in current}
+    if scope is not None:
+        attempted = {r['command'] for r in receipts if _record_scope(r) == scope}
     if any(r['status'] != 'completed' for r in current):
         return changed  # Assess the known failure before launching more suites.
     commands = list(dict.fromkeys(b['command'] for b in blockers
                     if b.get('category') in ('evidence', 'policy') and b.get('command') in eligible))
     for command in commands:
-        if any(r['command'] == command for r in current) or len(current) >= MAX_COMMANDS:
+        if command in attempted or len(current) >= MAX_COMMANDS:
             continue
         remaining = min(allowance, MAX_SECONDS) - sum(r.get('elapsed_seconds', r.get('timeout', 0)) for r in current)
         if remaining <= 0:
@@ -240,7 +287,7 @@ def collect(session, state, batch, blockers, *, snapshot=None, allowance=MAX_SEC
                               directory, candidate, {}, None, {})
         stage = 'check'
         value = {'format_version': 1, 'epoch': epoch, 'command': command, 'argv': args, 'environment': overrides,
-                 'specification': specification.handoff(session, state)['locator'],
+                 'specification': locator,
                  'candidate': candidate, 'cwd': str(run.checkout_path(stage)), 'started_at': now(),
                  'status': 'running', 'source_check': 'unknown', 'exit_code': None,
                  'limitations': 'Controller-selected candidate checkout; integrity checked before and after execution. '

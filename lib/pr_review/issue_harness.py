@@ -566,6 +566,10 @@ def execute(session, state, batch, remote):
                 and issue_verification.collect(session, state, batch, blockers)):
             session_trace.decision('verification_evidence_available', sources=batch.get('trace_verification', []), key=batch.get('harness_candidate_tree'))
             continue  # Reassess the same tree with the receipts before allocating a repair.
+        matched = issue_verification.matching_blockers(session, state, batch, blockers)
+        if matched:
+            session_trace.decision('verification_receipt_matched', sources=[acceptance_trace],
+                                   summary=json.dumps(matched, sort_keys=True), key=batch.get('review_round'))
         if review is None or (review_history.enabled(batch) and blockers
                               and not repairable and review['status'] != 'needs_input'):
             # An incomplete review writes no proof. The phase stays 'review', so
@@ -578,10 +582,13 @@ def execute(session, state, batch, remote):
                         and check.get('epoch') == batch.get('review_reruns', {}).get('synthesis')
                         and project_name not in failed_projects):
                     failed_projects.append(project_name)
+            action = ('inspect_verification_receipts' if matched and all(
+                b.get('category') in ('evidence', 'policy') and b['command'] in matched for b in blockers)
+                else verification_action(blockers))
             raise ApiError('review_incomplete', 'Acceptance review could not finish: ' + result.value['summary'],
                            summary=result.value['summary'], artifact=str(result.artifact), environment_failures=failed_projects,
                            verification_blockers=result.value.get('verification_blockers', []),
-                           next_action=verification_action(result.value.get('verification_blockers', [])))
+                           **({'matching_receipts': matched} if matched else {}), next_action=action)
         if review_history.enabled(batch):
             record = next(r for r in review_history.ledger(batch)['rounds'] if r['id'] == batch['review_round'])
             if review['status'] == 'changes_requested' and batch.get('harness_counted_rejection') != record['id']:
@@ -635,8 +642,12 @@ def execute(session, state, batch, remote):
             # Repair concrete findings while retaining outstanding verification.
             feedback = list(review['findings']) or [review['summary']]
             if blockers:
-                feedback += ['Verification still required (do not claim acceptance until resolved): '
-                             + json.dumps(blocker, sort_keys=True) for blocker in blockers]
+                for blocker in blockers:
+                    detail = dict(blocker)
+                    if blocker.get('category') in ('evidence', 'policy') and blocker['command'] in matched:
+                        detail['matching_receipt_sha256'] = matched[blocker['command']]
+                    feedback.append('Verification still required (do not claim acceptance until resolved): '
+                                    + json.dumps(detail, sort_keys=True))
             implementation_feedback = feedback
             if review_history.enabled(batch):
                 record = next(r for r in review_history.ledger(batch)['rounds'] if r['id'] == batch['review_round'])

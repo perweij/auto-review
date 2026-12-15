@@ -155,6 +155,16 @@ class ContinuationIntegrationTest(unittest.TestCase):
     def test_an_incomplete_review_stop_is_visible_and_resumable(self):
         self.engine_stop('review_incomplete', None, 'rerun only the stages without valid evidence')
 
+    def test_receipt_stop_notice_preserves_unmatched_manual_checks(self):
+        error = ApiError('review_incomplete', 'Review needs evidence', matching_receipts={'make test': 'a' * 64},
+                         verification_blockers=[dict(category='evidence', command=c, manual_command=c, reason='Check suite output')
+                                                for c in ('make test', 'make lint')])
+        self.engine_stop('review_incomplete', error, 'Inspect the matching controller receipt')
+        notice, = [c['body'] for c in self.t.f['comments'] if 'fix-issue stopped:' in c['body']]
+        self.assertIn('a' * 64, notice)
+        self.assertNotIn('Manual verification: make test', notice)
+        self.assertIn('Manual verification: make lint', notice)
+
     def test_an_independence_failure_stop_is_visible_and_never_falls_back(self):
         self.engine_stop('independence_failed', ApiError('independence_failed', 'workspace preparation failed'), 'never runs without its workspace')
 
