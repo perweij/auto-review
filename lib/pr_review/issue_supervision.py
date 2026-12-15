@@ -177,6 +177,71 @@ def retained_cases(batch, cycle, blockers, *, scope=None):
     return list(selected.values()), sorted(omitted)
 
 
+def measured_comparisons(turn, tree):
+    """Resolve the supervisor's comparison against the two unpatched measurements."""
+    proposal = turn.get('proposal', {})
+    pairs = proposal.get('comparisons')
+    if not isinstance(pairs, list) or not pairs or proposal.get('patch') or not turn.get('measurements'):
+        return
+    by_name = {}
+    measured = {}
+    before = {r['control_key']: r['status'] for r in turn.get('receipts', []) if r['variant'] == 'before'}
+    for probe in turn['controls']:
+        key = owner_recovery.controls_key(probe)
+        name = probe['name']
+        if by_name.setdefault(name, key) != key:
+            by_name[name] = None
+        receipt = turn['measurements'].get(checks.receipt_key(turn['contract'], tree, probe, '', 'before'))
+        if receipt and key in before:
+            measured[key] = dict(control=key, name=name, status=before[key], receipt=receipt)
+    for pair in pairs:
+        if not isinstance(pair, dict) or not all(isinstance(pair.get(k), str) for k in ('original', 'alternative')):
+            continue
+        original, alternative = (identity if identity in measured else by_name.get(identity)
+                                 for identity in (pair['original'], pair['alternative']))
+        if original == alternative or original not in measured or alternative not in measured:
+            continue
+        for source in turn['sources'][original]:
+            citation = (source['reference'], source['quote'])
+            for other in turn['sources'][alternative]:
+                covers = set(source['covers']).intersection(other['covers'])
+                if covers and citation == (other['reference'], other['quote']):
+                    diagnosis = dict(hypothesis=proposal['hypothesis'], original=measured[original],
+                                     alternative=measured[alternative])
+                    yield (original, *citation), covers, diagnosis
+
+
+def prior_probe_diagnoses(batch, cycle, retained, binding):
+    """Attach the latest measured diagnosis to each matching retained assertion."""
+    wanted = {}
+    for probe in retained:
+        key = (owner_recovery.controls_key(probe), probe['reference'], probe['quote'])
+        wanted.setdefault(key, set()).update(probe['covers'])
+    result = []
+    for number, ep in sorted(batch['issue_supervision'].items(), key=lambda item: int(item[0]), reverse=True):
+        if not wanted:
+            break
+        if int(number) >= cycle:
+            continue
+        for turn in reversed(ep['turns']):
+            if turn.get('contract') != binding:
+                continue
+            matches = {}
+            for key, covers, diagnosis in measured_comparisons(turn, ep['tree']):
+                overlap = covers & wanted.get(key, set())
+                if overlap:
+                    pair = (key, diagnosis['alternative']['control'])
+                    match = matches.setdefault(pair, dict(diagnosis, tree=ep['tree'], cycle=int(number),
+                                                          reference=key[1], quote=key[2], covers=set()))
+                    match['covers'].update(overlap)
+            # Keep all alternatives from this investigation, including ones that failed.
+            for (key, _), match in matches.items():
+                wanted[key].difference_update(match['covers'])
+                result.append(dict(match, covers=sorted(match['covers'])))
+            wanted = {k: v for k, v in wanted.items() if v}
+    return result
+
+
 def freeze_controls(turn, proposed, carried):
     controls = {}
     targets = {}
@@ -279,7 +344,10 @@ def evidence_handoff(directory, turn, observations, carried, omitted, blockers, 
     evidence_path = directory / 'probe-evidence.json'
     cases = turn.get('controls', carried)
     saved = turn.get('receipts', [])
-    write_json(evidence_path, dict(findings=observations, probes=cases, sources=turn.get('sources', {}), receipts=saved, omitted=omitted))
+    evidence = dict(findings=observations, probes=cases, sources=turn.get('sources', {}), receipts=saved, omitted=omitted)
+    if 'prior_probe_diagnoses' in turn:
+        evidence['prior_probe_diagnoses'] = turn['prior_probe_diagnoses']
+    write_json(evidence_path, evidence)
     status = {(r['probe'], r['variant']): r['status'] for r in saved}
     detail = ', '.join(f"{p['name']} before={status.get((i, 'before'), 'unexecuted')} "
                        f"after={status.get((i, 'after'), 'unexecuted')}" for i, p in enumerate(cases))
@@ -312,6 +380,19 @@ def investigate(session, state, batch, approved, episode, cycle):
     scope = digest([batch.get('fingerprints'), approved]) if versioned else None
     carried, omitted = retained_cases(batch, cycle, episode['blockers'], scope=scope)
     binding = checks.contract(state, batch, approved) if versioned else None
+    if versioned:
+        inputs['probe_comparison_instructions'] = (
+            'When a retained check may depend on an invalid fixture, state the disputed assumption and cite '
+            'the requirement or producer evidence in hypothesis. Use comparisons to link the original and '
+            'alternative by control ID or unique probe name on the unpatched tree. Keep the original assertion. '
+            'Prior probe diagnoses are advisory. Before reusing one, compare its cited evidence and receipts '
+            'with the current requirement and producer on this tree. If the evidence still holds, cite the '
+            'earlier comparison and focus on the outstanding defect. Reassess a changed assumption. '
+            'The controller replays retained checks. Deployment still requires its own evidence.')
+        diagnoses = prior_probe_diagnoses(batch, cycle, [*carried, *episode.get('protected', [])], binding)
+        if diagnoses:
+            inputs['prior_probe_diagnoses'] = diagnoses
+            inputs['current_tree'] = tree
     if episode.get('strategy'):
         inputs['strategy_change'] = episode['strategy']
         prior = next(iter(episode['strategy'].values()))
@@ -332,7 +413,7 @@ def investigate(session, state, batch, approved, episode, cycle):
         if versioned:
             turn.update(contract=binding, scope=scope)
         if number == 2:
-            inputs['previous_experiment'] = turns[0]
+            inputs['previous_experiment'] = {k: v for k, v in turns[0].items() if k != 'prior_probe_diagnoses'}
         if 'citations' not in turn and not turn.get('dispatched') and 'proposal' not in turn:
             turn['citations'] = {k: dict(reference=b['reference'], quotes=[b['source']])
                                  for k, rows in observations.items() if (b := rows[-1].get('regression_basis'))}
@@ -363,6 +444,8 @@ def investigate(session, state, batch, approved, episode, cycle):
                 else:
                     budget.check()
                     turn['dispatched'] = True
+                    if 'prior_probe_diagnoses' in inputs:
+                        turn['prior_probe_diagnoses'] = inputs['prior_probe_diagnoses']
                     session.save(state)
                     with session_trace.stage('recovery/investigation', choice=choice, inputs=[batch.get('trace_next')],
                                              key=str(directory)) as handle:

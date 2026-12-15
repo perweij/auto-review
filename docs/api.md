@@ -1389,6 +1389,14 @@ review round, status, blockers and outcome. Its `allocated_to` field identifies
 the repair cycle that consumed it after an allowance increase. A diagnosis
 alone consumes recovery time and leaves `repair_cycles_used` unchanged.
 
+When a retained check recurs under the same verification contract, the existing
+supervisor can receive `prior_probe_diagnoses`. Each entry identifies the
+earlier cycle and tree, the quoted requirement and finding IDs, the supervisor's
+hypothesis, and the original and alternative checks with their recorded results
+and receipt paths and hashes. The turn's `probe-evidence.json` records the
+entries supplied at dispatch. These observations are advisory. Both the
+original check and independent acceptance review retain their usual effect.
+
 `issue-run` accepts optional Boolean `session_report`; omission retains the
 session preference. Result fields `report_path`, `report_data_path`,
 `report_publication` and `report_warning` are additive. Report publication status

@@ -105,6 +105,38 @@ class IssueReplayTest(unittest.TestCase):
         with self.assertRaises(ApiError):
             review_history.validate_examples(dict(value, related_examples=[link]), history, link['quote'])
 
+    def test_comparison_requires_two_measured_controls_and_the_same_citation(self):
+        original, alternative = probe('array'), probe('packet')
+        turn = self.turn
+        turn.update(contract='binding', proposal=dict(hypothesis='Shape mismatch', patch='', comparisons=[
+            dict(original='array', alternative='packet')]), measurements={}, receipts=[])
+        recovery.freeze_controls(turn, [original, alternative], [])
+        for case in (original, alternative):
+            key = recovery.owner_recovery.controls_key(case)
+            identity = recovery.checks.receipt_key('binding', 'candidate', case, '', 'before')
+            turn['measurements'][identity] = dict(path=case['name'], hash='hash')
+            turn['receipts'].append(dict(control_key=key, variant='before', status='fail'))
+        batch = dict(issue_supervision={'1': dict(tree='candidate', turns=[turn])})
+        def diagnoses():
+            return recovery.prior_probe_diagnoses(batch, 2, [original], 'binding')
+        self.assertEqual(1, len(diagnoses()))
+        alternative_source, = turn['sources'][recovery.owner_recovery.controls_key(alternative)]
+        for changes in [dict(quote='different'), dict(covers=['R2']), dict(reference='other')]:
+            with self.subTest(changes=changes), patch.dict(alternative_source, changes):
+                self.assertEqual([], diagnoses())
+        with patch.dict(turn['controls'][1], name='array'):
+            self.assertEqual([], diagnoses())
+        second = probe('legacy-packet')
+        recovery.freeze_controls(turn, [original, alternative, second], [])
+        turn['proposal']['comparisons'].append(dict(original='array', alternative=second['name']))
+        turn['receipts'].append(dict(control_key=recovery.owner_recovery.controls_key(second),
+                                     variant='before', status='pass'))
+        turn['measurements'][recovery.checks.receipt_key('binding', 'candidate', second, '', 'before')] = {
+            'path': 'legacy-packet', 'hash': 'another-hash'}
+        self.assertEqual(['fail', 'pass'], [d['alternative']['status'] for d in diagnoses()])
+        del turn['receipts'][1:]
+        self.assertEqual([], diagnoses())
+
     def test_gate_resumes_missing_check_and_rechecks_after_profile_change(self):
         from pr_review import issue_recovery_checks as checks
         from pr_review.storage import hash_file

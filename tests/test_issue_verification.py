@@ -295,6 +295,66 @@ class VerificationRecoveryTest(ScriptedProviders, unittest.TestCase):
         turn['receipts'][2]['status'] = 'fail'
         self.assertFalse(issue_supervision.demonstrated(turn, ['R1']))
 
+    def test_recurring_lookup_receives_prior_comparison_after_resume_but_still_blocks(self):
+        from pr_review import issue_recovery_checks as checks, issue_supervision, owner_recovery
+        state, batch = self.pending()
+        spec = {'body': 'Look up the requested ID for both wrapped and unwrapped rows.'}
+        root = Path(state['worktree'])
+        (root / 'lookup.py').write_text('def lookup(packet, key):\n    return packet["rows"][key]\n')
+        batch['checkpoint'] = owner_git.checkpoint(self.session, state, 'lookup')
+        tree = batch['checkpoint']['tree']
+        def case(name, arg, passes):
+            return dict(name=name, reference='plan', quote=spec['body'], covers=['R1'], predicts_pass=passes,
+                        argv=['python3', '-c', f'from lookup import lookup; assert lookup({arg}, "a") == 1'],
+                        stdin='')
+        original = case('unwrapped', '{"a": 1}', False)
+        alternative = case('wrapped', '{"rows": {"a": 1}}', True)
+        comparison = dict(action='experiment', hypothesis='The producer wraps rows. The bare fixture may be stale.',
+                          focus='Inspect compatibility', patch='', probes=[original, alternative],
+                          comparisons=[dict(original=owner_recovery.controls_key(original), alternative='wrapped')])
+        stop = dict(action='stop', hypothesis='Check the contract', focus='Inspect callers', comparisons=[],
+                    probes=[], patch='')
+        ep = dict(tree=tree, blockers=['R1'], status='pending', turns=[])
+        batch.update(issue_supervision={'1': ep}, supervisor_choice=batch['settings']['fix'])
+        batch['review_history'].update(cycles=[dict(id=1)], findings={'R1': {
+            'observations': [{'finding': {'evidence': 'Lookup fails for unwrapped rows.'}}]}})
+        with patch('pr_review.owner_experiments.investigate', side_effect=[comparison, stop]):
+            issue_supervision.guidance(self.session, state, batch, spec)
+
+        # A new process and candidate inherit the receipt, then independently measure the defect.
+        state = self.session.load()
+        batch = state['batches'][-1]
+        (root / 'unrelated').touch()
+        batch['checkpoint'] = owner_git.checkpoint(self.session, state, 'following candidate')
+        batch['issue_supervision']['2'] = dict(blockers=['R1'], tree=batch['checkpoint']['tree'], turns=[], status='pending')
+        batch['review_history']['cycles'].append(dict(id=2))
+        repair = dict(comparison, comparisons=[], probes=[original], patch=(
+            '--- a/lookup.py\n+++ b/lookup.py\n@@ -1,2 +1,2 @@\n def lookup(packet, key):\n'
+            '-    return packet["rows"][key]\n+    return packet.get("rows", packet)[key]\n'))
+        with patch('pr_review.owner_experiments.investigate', return_value=repair) as model:
+            issue_supervision.guidance(self.session, state, batch, spec)
+            self.assertEqual(1, model.call_count)
+            inputs = model.call_args.args[-1]['input']
+            diagnosis, = inputs['prior_probe_diagnoses']
+            self.assertEqual((1, tree, spec['body'], comparison['hypothesis']),
+                             (diagnosis['cycle'], diagnosis['tree'], diagnosis['quote'], diagnosis['hypothesis']))
+            self.assertNotEqual(tree, inputs['current_tree'])
+            for role, status in [('original', 'fail'), ('alternative', 'pass')]:
+                row = diagnosis[role]
+                self.assertEqual(status, row['status'])
+                self.assertEqual(status, checks.read_receipt(row['receipt'])['status'])
+            evidence = self.session.path / 'issue-supervision' / batch['id'] / '2/1/probe-evidence.json'
+            self.assertEqual([diagnosis], json.loads(evidence.read_text())['prior_probe_diagnoses'])
+        gate = checks.gate(self.session, state, batch, spec)
+        self.assertEqual('fail', gate['status'])
+        self.assertIn('unwrapped', gate['summary'])
+        # The same command and finding ID under a revised requirement need a fresh assessment.
+        revised = {'body': 'Look up the requested ID for wrapped rows.'}
+        with patch('pr_review.owner_experiments.investigate', return_value=stop) as model:
+            issue_supervision.guidance(self.session, state, batch, revised)
+            self.assertEqual(1, model.call_count)
+            self.assertNotIn('prior_probe_diagnoses', model.call_args.args[-1]['input'])
+
     def test_version_two_batch_retains_regression_schema(self):
         def implement(session, state, batch, specification, feedback):
             batch['issue_recovery_version'] = 2
