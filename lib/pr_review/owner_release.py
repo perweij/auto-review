@@ -1,6 +1,6 @@
-"""Maintainer decisions about unresolved release behavior in combined Owner review."""
+"""Maintainer decisions about the release scope of independently reviewed findings."""
 from . import owner_contracts, session_trace
-from .common import ApiError, digest
+from .common import ApiError, digest, now, require_text
 from .events import emit
 
 POLICY = """A generated example can demonstrate a real requirement or supported-caller regression.
@@ -26,11 +26,82 @@ def binding(batch):
                    batch.get('repair_scope')])
 
 
-def decisions(batch):
+def task_binding(batch, task):
+    return digest([batch['id'], task['id'], task['expected'], owner_contracts.task_cases(task),
+                   [(key, batch['fingerprints'][key]) for key in task['items']], batch.get('repair_scope')])
+
+
+def decisions(batch, task_id=None):
     if not batch.get('release_answers'):
         return []
     current = binding(batch)
-    return [answer for answer in batch['release_answers'] if answer['binding'] == current]
+    tasks = {task['id']: task for task in batch.get('tasks', []) if task['status'] != 'skipped'}
+    active = []
+    for answer in batch['release_answers']:
+        origin = answer.get('task')
+        if origin is None:
+            if answer['binding'] == current:
+                active.append(answer)
+        elif (origin in tasks and task_id in (None, origin) and not answer.get('superseded_by')
+              and answer['binding'] == task_binding(batch, tasks[origin])):
+            active.append(answer)
+    return active
+
+
+def record_task_boundary(batch, request):
+    """Save local scope evidence and schedule a fresh check, preserving the rejection and budgets."""
+    task = next((t for t in batch['tasks'] if t['id'] == request.get('task')), None)
+    if (batch['status'] != 'paused' or batch.get('discussion_stale') or batch.get('integrity_failure')
+            or batch.get('commit_execution') or batch.get('release_question')
+            or batch.get('execution_kind') == 'issue_harness' or not task):
+        raise ApiError('invalid_request', 'Choose a paused Owner task with a current independent rejection.')
+    report = task.get('review') or {}
+    tree = batch['checkpoint']['tree']
+    if (task['status'] not in ('needs_attention', 'reviewing') or report.get('assessment') != 'changes_requested'
+            or task.get('after', {}).get('tree') != tree or report.get('case_tree', tree) != tree
+            or (task.get('held_checkpoint') or {}).get('tree', tree) != tree
+            or not owner_contracts.matches(report, owner_contracts.task_cases(task), tree)):
+        raise ApiError('stale_decision', 'Choose a rejected task reviewed on the current checkpoint and contract.')
+    blocker = require_text(request.get('blocker'), 'reviewed blocker')
+    boundary = require_text(request.get('body'), 'maintainer boundary').strip()
+    basis = next((row for row in report.get('repair_basis') or [] if row.get('blocker') == blocker), {})
+    if blocker not in report.get('blocking', []) or not all(
+            isinstance(basis.get(k), str) and basis[k].strip() for k in ('scenario', 'impact', 'reproducer')):
+        raise ApiError('invalid_request', 'Select the exact blocking finding with saved reproduction evidence.')
+    bound = task_binding(batch, task)
+    previous = next((a for a in decisions(batch, task['id']) if a.get('task') == task['id']
+                     and a['finding'] == blocker), None)
+    if previous and previous['release_boundary'] == boundary and previous['tree'] == tree:
+        if task['status'] == 'reviewing':
+            return False
+        raise ApiError('stale_decision', 'This boundary was already considered. Inspect the new review evidence.')
+    key = digest([bound, tree, blocker, boundary, len(batch.get('release_answers', []))])
+    record = dict(id=key, choice='boundary', task=task['id'], binding=bound, tree=tree, at=now(),
+                  finding=blocker, behavior=basis['scenario'], defer_effect=basis['impact'], repair_basis=basis,
+                  release_boundary=boundary, checks=report.get('checks', []))
+    if previous:
+        previous['superseded_by'] = key
+    batch.setdefault('release_answers', []).append(record)
+    task['status'] = 'reviewing'
+    task.pop('repair_stop_reason', None)
+    if task.pop('recovery_stop', None):
+        # The task loop will still honor every other task's stop.
+        batch.pop('recovery_stop', None)
+        batch.pop('error', None)
+    reopen_review(task)
+    if batch.get('recovery_planning') == task['id']:
+        batch.pop('recovery_planning')
+    task.pop('held_checkpoint', None)  # Its reviewed tree is the current checkpoint.
+    return True
+
+
+def reopen_review(target):
+    """Keep control evidence and charged recovery time for the independent reassessment."""
+    if ep := target.get('supervision'):
+        ep.update(phase='reviewing')
+        ep.pop('contract', None)
+        ep.pop('scope_review_tree', None)
+        ep.pop('scope_reassessment', None)
 
 
 def validate(question, value, data):
@@ -125,12 +196,7 @@ def apply_answer(batch, record):
     batch.pop('error', None)
     # Keep protected checks and charged time. A new review must establish the
     # verdict under the updated contract before another repair can be authorized.
-    ep = batch.get('supervision')
-    if ep:
-        ep.update(phase='reviewing')
-        ep.pop('contract', None)
-        ep.pop('scope_review_tree', None)
-        ep.pop('scope_reassessment', None)
+    reopen_review(batch)
     batch['trace_candidate'] = session_trace.decision('release_' + choice, sources=[batch.get('trace_candidate')],
         key=key, summary=(record.get('release_boundary') or record['behavior']) + ' · ' +
         (record['fix_effect'] if choice == 'require' else record['defer_effect']))

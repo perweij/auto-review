@@ -12,7 +12,7 @@ from .processes import cancellation_scope
 
 def main(argv):
     parser = argparse.ArgumentParser(prog="pr-review owner")
-    actions = ["publish-report", "report", "open", "import", "discover", "read", "reconcile", "refresh", "fix", "resume", "answer", "diff", "prepare-commit", "associate", "prepare", "publish", "recover", "triage", "reply", "settings", "resolve", "reopen", "cancel"]
+    actions = ["publish-report", "report", "open", "import", "discover", "read", "reconcile", "refresh", "fix", "resume", "answer", "task-boundary", "diff", "prepare-commit", "associate", "prepare", "publish", "recover", "triage", "reply", "settings", "resolve", "reopen", "cancel"]
     parser.add_argument("pr", nargs="?", help="PR number or URL (optional with --session)")
     parser.add_argument("action", nargs="?", default="read", choices=actions)
     parser.add_argument("--session")
@@ -24,6 +24,7 @@ def main(argv):
     parser.add_argument("--release-choice", choices=("require", "defer", "boundary"))
     parser.add_argument("--release-boundary", help="maintainer-defined release boundary for this batch")
     parser.add_argument("--task")
+    parser.add_argument("--blocker", help="exact blocking finding from the saved task review")
     parser.add_argument("--unit", help="logical fix commit to prepare or inspect")
     parser.add_argument("--skip", action="append", default=[])
     parser.add_argument("--adopt", action="store_true")
@@ -115,9 +116,20 @@ def main(argv):
                     raise ApiError("invalid_request", "No saved batch to resume.")
             if action == "publish" and not request.get("token"):
                 raise ApiError("confirmation_required", "Inspect prepare output and pass its token with --confirm.")
-            if action in ("triage", "reply", "settings"):
+            if action in ("triage", "reply", "settings", "task-boundary"):
                 request["command"] = "owner-mutate"
-                if action == "settings":
+                if action == "task-boundary":
+                    if not all(args.get(k) for k in ("batch", "task", "body_file")):
+                        raise ApiError("invalid_request", "Select --batch, --task and --body-file for a local task boundary.")
+                    request["operation"] = "task-boundary"
+                    if not request.get("blocker"):
+                        batch = next((b for b in view["batches"] if b["id"] == args["batch"]), {})
+                        task = next((t for t in batch.get("tasks", []) if t["id"] == args["task"]), {})
+                        blockers = (task.get("review") or {}).get("blocking", [])
+                        if len(blockers) != 1:
+                            raise ApiError("invalid_request", "Select one saved finding with --blocker.")
+                        request["blocker"] = blockers[0]
+                elif action == "settings":
                     if not args.get("settings_file"):
                         print(json.dumps({**view["settings"], "reuse_fixer": view.get("reuse_fixer", True)}, indent=2))
                         if "final_review" not in view["settings"]:

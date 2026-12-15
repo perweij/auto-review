@@ -434,9 +434,15 @@ Owner mutation operations:
 | --- | --- |
 | `settings` | `settings: {fix: {provider,model,effort}, review: {provider,model,effort}, final_review?: {reviewer_slots: [{id,provider,model,effort}, ...], synthesis: {provider,model,effort}, synthesis_tests: "focused"\|"full", depth?: "low"\|"medium"\|"max"}, verification: "focused"}` |
 | `acknowledge`, `defer`, `restore`, `handled` | Distinct `items` array |
+| `task-boundary` | `batch`, `task`, exact saved `blocker`, nonempty `body` describing the maintainer's release boundary |
 | `reply` | Original feedback `item`, nonempty `body` |
 | `edit` | `reply` or `replies`, nonempty `body` |
 | `stage`, `unstage`, `acknowledge-reply` | `reply` or distinct `replies` array |
+
+`task-boundary` applies to a paused standalone Owner task with an independent rejection
+on the current checkpoint. It stores the reproduced finding with the maintainer's decision
+and schedules the task for independent review on resume. Repeating the same pending
+decision is idempotent.
 
 Only new owner sessions use `defaults`, whose fields match reviewer setup
 defaults. The resolved processing triplet initializes both owner roles (`fix`, and

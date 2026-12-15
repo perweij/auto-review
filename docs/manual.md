@@ -743,7 +743,9 @@ completed-task count. On an Attention or own-comments heading, the choices are
 limited to batches containing feedback in that group. Plain `r` keeps the
 completion mode chosen with `C-u f`.
 The dashboard's **Latest fix** line shows how many feedback items were selected
-and the resulting verification/commit state. Each finding heading shows whether
+and the resulting verification/commit state.
+
+Each finding heading shows whether
 it was **Not run**, **Fixed and verified**, needs attention, or was verified without
 a code change. Commit hashes and local handled status remain separate. `C-u f`
 uses the same selection as `f`: on one finding it fixes only that finding; on the
@@ -787,6 +789,36 @@ Use item and batch IDs from the JSON responses. `--session PATH` accepts an opaq
 session returned by open/discovery in place of the PR number. `--repo` selects
 among repository remotes. `pr-review owner --help` lists the remaining local
 triage, reply, and explicit resolve/reopen operations.
+
+### Record a maintainer decision on a paused Owner task
+
+Use `task-boundary` when independent review has reproduced a blocker on the
+current checkpoint and the maintainer has clarified which behavior the PR must
+support. If scope is still undecided, ask the maintainer. If the batch already
+has a pending `release_question`, use `pr-review owner PR answer` with that
+question's `--question-id` and the maintainer's `--release-choice`.
+
+1. Run `pr-review owner PR read`. In the paused batch, find the task ID, the
+   exact finding in `task.review.blocking`, and its reproducer in `task.review.repair_basis`.
+2. Put the maintainer's decision in a plain-text file. Say which behavior must
+   still pass and which observed limitation the maintainer accepts. Pass that file to Owner.
+
+   ```bash
+   pr-review owner PR task-boundary --batch BATCH_ID --task TASK_ID --body-file decision.txt
+   ```
+
+   When several blockers are listed, add `--blocker 'exact finding text'`.
+   In Emacs, press `N` on the task. Either action saves the decision locally
+   alongside the reproduction and leaves the batch paused.
+3. Run `pr-review owner PR resume --batch BATCH_ID` for a fresh independent
+   check. On the saved tree, completed siblings keep their reviews. If there are
+   manual edits, inspect `pr-review owner PR diff --batch BATCH_ID --current`
+   and add `--adopt` to the resume command to include those edits.
+
+Final review receives the decision and checks the combined candidate against
+all retained cases. An independent in-scope failure still blocks. Replanning
+the task or changing its governing feedback or case definitions invalidates
+the boundary.
 
 ### Owner review depth
 

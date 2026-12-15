@@ -397,7 +397,7 @@ def implementation_ready(session, state, batch, task):
             return True
         if report['complete'] and not clarify:
             break
-        data = context(session, state, batch, task['items'], task['before']['tree'])
+        data = context(session, state, batch, task['items'], task['before']['tree'], task['id'])
         data.update(task={k: task[k] for k in ('id', 'rationale', 'expected')},
                     verification_cases=owner_contracts.task_cases(task), implementation_report=report)
         if disputed_expectation(report):
@@ -423,7 +423,7 @@ def implementation_ready(session, state, batch, task):
     return True
 
 
-def context(session, state, batch, keys, before):
+def context(session, state, batch, keys, before, task_id=None):
     batch_diff = workspace.diff(session, batch["baseline"], batch["checkpoint"]["tree"])
     task_diff = workspace.diff(session, before, batch["checkpoint"]["tree"])
     completed = copy.deepcopy([t for t in batch['tasks'] if t['status'] == 'complete'])
@@ -439,7 +439,7 @@ def context(session, state, batch, keys, before):
                 snapshot['ignored'] = snapshot['ignored'][:20]
     approved = next((i["source"] for i in state["feedback"] if i["kind"] == "issue_plan" and not i.get("missing")), None)
     return {**({"approved_issue_plan": approved} if approved and state.get("issue_workflow") else {}),
-            **({'repair_scope': owner_scope.contract(batch)} if batch.get('execution_kind') != 'issue_harness' else {}),
+            **({'repair_scope': owner_scope.contract(batch, task_id)} if batch.get('execution_kind') != 'issue_harness' else {}),
             "feedback": session.items(state, keys), "baseline": batch["baseline"],
             "batch_diff": batch_diff, **({'task_diff': task_diff} if task_diff != batch_diff else {}),
             "completed_tasks": completed, **owner_format.review_context(batch)}
@@ -838,7 +838,7 @@ def run_task(session, state, batch, task):
             reset_recovery(task)
             batch.pop('recovery_planning', None)
         elif pending:
-            data = context(session, state, batch, task['items'], task['before']['tree'])
+            data = context(session, state, batch, task['items'], task['before']['tree'], task['id'])
             data.update(task={k: task[k] for k in ('id', 'rationale', 'expected')},
                         verification_cases=owner_contracts.task_cases(task), recovery_plan=pending.get('plan'),
                         review_directed=pending.get('review_directed', False),
@@ -853,7 +853,7 @@ def run_task(session, state, batch, task):
         task["before"] = batch["checkpoint"]
         task["status"] = "fixing"
         session.save(state)
-        data = context(session, state, batch, task["items"], task["before"]["tree"])
+        data = context(session, state, batch, task["items"], task["before"]["tree"], task["id"])
         data["task"] = {k: task[k] for k in ("id", "rationale", "expected")}
         data["verification_cases"] = owner_contracts.task_cases(task)
         task["implementation"] = validate_result(dispatch_repair(session, state, batch, task, data), task["items"])
@@ -863,7 +863,7 @@ def run_task(session, state, batch, task):
         task["status"] = "reviewing"
         session.save(state)
     while True:
-        data = context(session, state, batch, task["items"], task["before"]["tree"])
+        data = context(session, state, batch, task["items"], task["before"]["tree"], task["id"])
         data["task"] = {k: task[k] for k in ("id", "rationale", "expected")}
         data["verification_cases"] = owner_contracts.task_cases(task)
         data["implementation_report"] = task["implementation"]
@@ -1137,7 +1137,7 @@ def plan_tasks(session, state, batch, keys, recovery=None):
         if any(i["fingerprint"] != fingerprints[i["key"]] for i in session.items(state, keys)):
             raise ApiError("stale_discussion", "Selected feedback changed during planning; inspect and replan.")
         target = next((t for t in batch['tasks'] if recovery and t['id'] == batch.get('recovery_planning')), {})
-        data = context(session, state, batch, keys, target.get('before', {}).get('tree', batch['baseline']))
+        data = context(session, state, batch, keys, target.get('before', {}).get('tree', batch['baseline']), target.get('id'))
         # An explicit replan must retain known failures, not just the resulting
         # diff. Omit checkpoint inventories and local attempt paths.
         data['unfinished_tasks'] = [

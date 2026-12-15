@@ -5,6 +5,34 @@ from pr_review.common import ApiError
 
 
 class OwnerScopeTest(unittest.TestCase):
+    def test_task_boundary_is_bound_to_its_feedback_and_cases(self):
+        basis = dict(blocker='Unsupported mode', scenario='Run in experimental mode',
+                     impact='Output is empty', reproducer='Compare both saved outputs')
+        task = dict(id='task', expected=[], items=['thread'], status='needs_attention', after={'tree': 'abc'},
+                    review=dict(assessment='changes_requested', blocking=[basis['blocker']], repair_basis=[basis]))
+        batch = dict(id='batch', status='paused', baseline='base', fingerprints={'thread': 'version1'},
+                     checkpoint={'tree': 'abc'}, tasks=[task])
+        request = dict(task='task', blocker=basis['blocker'], body='Support stable mode.')
+        task['supervision'] = dict(phase='stopped', elapsed=90, protected_pass=['control'])
+        task['held_checkpoint'] = {'tree': 'older'}
+        with self.assertRaises(ApiError):
+            owner_release.record_task_boundary(batch, request)
+        task['held_checkpoint'] = batch['checkpoint']
+        owner_release.record_task_boundary(batch, request)
+        self.assertEqual(dict(phase='reviewing', elapsed=90, protected_pass=['control']), task['supervision'])
+        task['status'] = 'complete'
+        self.assertEqual(1, len(owner_release.decisions(batch)))
+        self.assertFalse(owner_release.decisions(batch, 'sibling'))
+        batch['fingerprints']['thread'] = 'version2'
+        self.assertFalse(owner_release.decisions(batch))
+        task['status'] = 'needs_attention'
+        batch['fingerprints']['thread'] = 'version1'
+        task['expected'] = [dict(item='thread', outcome='Include experimental mode')]
+        self.assertFalse(owner_release.decisions(batch))
+        task['after']['tree'] = 'older'
+        with self.assertRaises(ApiError):
+            owner_release.record_task_boundary(batch, request)
+
     def test_synthetic_variant_can_reopen_a_named_deferral(self):
         decisions = [dict(id='case', choice='defer')]
         row = dict(decision='case', status='reopened', finding='F9',

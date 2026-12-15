@@ -117,6 +117,84 @@ class OwnerEngineTest(ScriptedProviders, unittest.TestCase):
         self.assertIn(question['defer_effect'], body)
         self.assertIn('Release decision · boundary', body)
 
+    def test_local_task_boundary_rechecks_only_rejected_task_and_reaches_combined_review(self):
+        blocker = 'Optional group metadata is missing.'
+        boundary = 'Group metadata is optional. Established exports must preserve record order.'
+        reviewed = []
+        pending = []
+
+        def verify(session, state, batch, role, context):
+            report = self.f.model(session, state, batch, role, context)
+            if role != 'review' or context['task']['rationale'] != 'pipeline':
+                return report
+            reviewed.append(context)
+            if context['repair_scope'].get('decisions') and not pending:
+                return report
+            failure = pending[0] if pending else blocker
+            basis = dict(blocker=failure, kind='feedback', reference=self.f.key,
+                         source='Implement config then pipeline.', scenario='Export records with groups.',
+                         impact=failure, reproducer='Run the grouped export fixture.')
+            return dict(report, assessment='changes_requested', blocking=[failure], repair_basis=[basis])
+
+        with patch.object(owner_providers, 'invoke', side_effect=verify):
+            batch = self.f.start()['batches'][-1]
+            first, target = batch['tasks']
+            self.assertEqual(['complete', 'needs_attention'], [first['status'], target['status']])
+            fields = dict(batch=batch['id'], task=target['id'], operation='task-boundary', body=boundary)
+            with self.assertRaises(ApiError):
+                self.base.request('owner-mutate', **fields, blocker='invented finding')
+            before = len(self.f.calls)
+            decision_file = self.base.root / 'maintainer decision.txt'
+            decision_file.write_text(boundary)
+            from pr_review.owner_cli import main
+            with redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(0, main(['7', 'task-boundary', '--session', self.base.path, '--batch', batch['id'],
+                                          '--task', target['id'], '--body-file', str(decision_file)]))
+            submitted = json.loads(output.getvalue())
+            repeated = self.base.request('owner-mutate', **fields, blocker=blocker)
+            self.assertEqual(submitted['revision'], repeated['revision'])
+            for view in (submitted, repeated):
+                saved = view['batches'][-1]
+                self.assertEqual(batch['checkpoint'], saved['checkpoint'])
+                self.assertEqual(first, saved['tasks'][0])
+                self.assertEqual(target['review'], saved['tasks'][1]['review'])
+                self.assertEqual(target['repairs'], saved['tasks'][1]['repairs'])
+                self.assertEqual(1, len(saved['release_answers']))
+                self.assertEqual(before, len(self.f.calls))
+            answer = saved['release_answers'][0]
+            self.assertEqual(target['review']['repair_basis'][0], answer['repair_basis'])
+            self.assertEqual(boundary, answer['release_boundary'])
+            self.assertFalse(self.base.posts)
+            dirty = Path(self.session.load()['worktree']) / 'manual-edit'
+            dirty.write_text('Unadopted change')
+            with self.assertRaisesRegex(ApiError, 'adopt'):
+                self.base.request('owner-fix', batch=batch['id'])
+            dirty.unlink()
+            pending.append('Previously supported export loses records.')
+            rejected = self.base.request('owner-fix', batch=batch['id'])['batches'][-1]
+            self.assertEqual([answer], reviewed[-1]['repair_scope']['decisions'])
+            self.assertEqual([blocker], [row['blocker'] for row in reviewed[-1]['previous_blockers']])
+            self.assertEqual(first, rejected['tasks'][0])
+            self.assertEqual([('review', target['id'])], [(role, c['task']['id'])
+                for role, c in self.f.calls[before:]])
+            self.assertEqual(pending, rejected['tasks'][1]['review']['blocking'])
+            self.assertEqual('needs_attention', rejected['tasks'][1]['status'])
+
+            # The next independent finding requires its own maintainer input. A
+            # separate adoption below verifies the combined-review handoff as well.
+            pending.clear()
+            self.verdict(findings=[finding(source='reviewer-1')])
+            value = json.loads(self.result_file.read_text())
+            value['release_dispositions'] = [dict(decision=answer['id'], status='deferred', finding='F1',
+                                                  failed_case=None, evidence='Optional groups lack metadata.')]
+            self.result_file.write_text(json.dumps(value))
+            dirty.write_text('Repair supported export order.')
+            result = self.base.request('owner-fix', batch=batch['id'], adopt=True)['batches'][-1]
+            self.assertEqual('ready', result['status'])
+            scope = json.loads((self.workspace() / 'context/repair_scope.json').read_text())
+            self.assertEqual([answer], scope['decisions'])
+            self.assertEqual('deferred', result['review']['release_dispositions'][0]['status'])
+
     def test_new_supported_regression_survives_named_deferral_and_reaches_fixer(self):
         batch = self.release_question()
         key = batch['release_question']['id']

@@ -125,6 +125,8 @@ toggles suggestions and `R P` starts an automatic COMMENT review. See
 Incoming feedback and fixes use `pr-review owner`; see the
 [owner workflow](docs/manual.md#pr-owner-workflow). Run `pr-review --help` or
 `pr-review owner --help` for command options.
+If an Owner task pauses because a reproduced finding raises a scope question,
+see [Record a maintainer decision on a paused Owner task](docs/manual.md#record-a-maintainer-decision-on-a-paused-owner-task).
 
 ## Documentation
 

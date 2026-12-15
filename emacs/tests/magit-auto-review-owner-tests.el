@@ -103,6 +103,32 @@
       (should (equal "boundary" (alist-get 'release_choice sent)))
       (should (equal "Defer optional grouping" (alist-get 'release_boundary sent))))))
 
+(ert-deftest owner/task-boundary-records-selected-blocker-locally ()
+  (owner-test-buffer
+   (let* ((view (owner-test-completed-local-view))
+          (batch (car (alist-get 'batches view)))
+          (task (car (alist-get 'tasks batch))) sent)
+     (setf (alist-get 'status batch) "paused"
+           (alist-get 'status task) "needs_attention"
+           (alist-get 'after task) (alist-get 'checkpoint batch)
+           (alist-get 'review task) '((assessment . "changes_requested")
+                                      (blocking . ("First finding" "Second finding"))
+                                      (repair_basis . (((blocker . "First finding") (reproducer . "First check"))
+                                                       ((blocker . "Second finding") (reproducer . "Second check")))))
+           (car (alist-get 'tasks batch)) task
+           (car (alist-get 'batches view)) batch)
+     (magit-auto-review-owner--accept view)
+     (owner-test-goto 'owner-task (alist-get 'id task))
+     (cl-letf (((symbol-function 'completing-read) (lambda (&rest _) "Second finding"))
+               ((symbol-function 'read-string) (lambda (&rest _) "Keep the original ordering"))
+               ((symbol-function 'magit-auto-review-owner--mutate)
+                (lambda (op &rest fields) (setq sent (cons op fields)))))
+       (magit-auto-review-owner-task-boundary)
+       (should (equal (car sent) "task-boundary"))
+       (should (equal (alist-get 'blocker (cdr sent)) "Second finding"))
+       (should (equal (alist-get 'task (cdr sent)) (alist-get 'id task)))
+       (should (equal (alist-get 'body (cdr sent)) "Keep the original ordering"))))))
+
 (ert-deftest owner/finish-from-fix-moves-only-its-feedback-to-history ()
   (owner-test-buffer
    (magit-auto-review-owner--accept (owner-test-completed-local-view))

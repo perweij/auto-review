@@ -446,6 +446,10 @@ def _invoke(session, state, batch, role, context, failed_resume=None):
                          "evidence and inspect them before running focused checks.\n")
     if scoped:
         instructions += owner_scope.POLICY + "\n"
+        if any(a.get('task') for a in context['repair_scope'].get('decisions', [])):
+            instructions += ("Assess each maintainer boundary in repair_scope.decisions against its saved reproduction. "
+                             "Explain the observed consequence in your review. Apply the boundary only to that behavior. "
+                             "Verify all retained cases and report independent in-scope failures as blockers.\n")
     if direct_fix_location:
         instructions += owner_scope.DIRECT_FIX_POLICY + "\n"
     task = None

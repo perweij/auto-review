@@ -101,7 +101,14 @@ def dispatch(request):
 
 def mutate(session, state, request):
     action = request.get("operation")
-    if action == "settings":
+    if action == "task-boundary":
+        from . import owner_release
+        batch = next((b for b in state['batches'] if b['id'] == request.get('batch')), None)
+        if not batch:
+            raise ApiError('invalid_request', 'Choose an existing active Owner batch.')
+        if not owner_release.record_task_boundary(batch, request):
+            return session.view(state)
+    elif action == "settings":
         if "expected_settings" in request and validate_settings(request["expected_settings"]) != state["settings"]:
             raise ApiError("settings_changed", "Owner settings changed while editing; reopen configuration before saving.")
         if "reuse_fixer" in request:

@@ -44,10 +44,10 @@ DIRECT_FIX_POLICY = (
 )
 
 
-def contract(batch):
+def contract(batch, task_id=None):
     from .owner_release import decisions
     scope = batch.get('repair_scope', {'version': 1, 'baseline': batch['baseline']})
-    answers = decisions(batch)
+    answers = decisions(batch, task_id)
     return dict(scope, decisions=answers) if answers else scope
 
 
