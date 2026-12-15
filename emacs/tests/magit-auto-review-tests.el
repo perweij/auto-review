@@ -236,6 +236,22 @@
           (dolist (buffer (list listing review))
             (when (buffer-live-p buffer) (kill-buffer buffer))))))))
 
+(ert-deftest auto-review/pr-list-highlights-personal-review-requests ()
+  (with-temp-buffer
+    (magit-auto-review-pulls-mode)
+    (dolist (toolkit '("owner" "reviewer"))
+      (let* ((open '((pr . 2) (state . "OPEN") (draft . t) (title . "New feature") (review_requested . t)))
+             (merged '((pr . 1) (state . "MERGED") (title . "Old feature") (review_requested . t)))
+             (view `((toolkit . ,toolkit) (pull_requests . (,(copy-tree open) ,merged)))))
+        (magit-auto-review--pulls-accept view)
+        (should (looking-at "#2  ASSIGNED · New feature · DRAFT"))
+        (should (eq (get-text-property (+ (point) 4) 'face) 'magit-auto-review-assigned))
+        (should (= (how-many "ASSIGNED" (point-min) (point-max)) 1))
+        (setf (alist-get 'review_requested (car (alist-get 'pull_requests view))) :false)
+        (magit-auto-review--pulls-accept view)
+        (should-not (string-search "ASSIGNED" (buffer-string)))
+        (should (= (alist-get 'pr (magit-auto-review--pull-at-point)) 2))))))
+
 (ert-deftest auto-review/pr-discovery-failure-keeps-saved-list-and-selection ()
   (with-temp-buffer
     (magit-auto-review-pulls-mode)

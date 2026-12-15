@@ -296,8 +296,14 @@ def normalize_pull(pull, repository):
             or pull["html_url"].lower() != url
             or pull.get("state") not in ("open", "closed") or not isinstance(pull.get("title"), str)):
         raise ApiError("invalid_response", "GitHub pull request identity or state is invalid.")
+    reviewers = pull.get("requested_reviewers", [])
+    if not isinstance(reviewers, list) or any(
+            not isinstance(user, dict) or not isinstance(user.get("login"), str) or not user["login"]
+            for user in reviewers):
+        raise ApiError("invalid_response", "GitHub returned invalid requested reviewers.")
     return {"pr": number, "repository": repository, "url": pull["html_url"], "title": pull["title"],
             "state": "MERGED" if pull.get("merged_at") else pull["state"].upper(),
+            "requested_reviewers": [user["login"].casefold() for user in reviewers],
             "draft": bool(pull.get("draft")),
             "head_branch": pull["head"].get("ref") if isinstance(pull.get("head"), dict) else None}
 

@@ -70,6 +70,34 @@ class PullRequestsTest(unittest.TestCase):
         self.assertEqual(result["pull_requests"][0]["state"], "CLOSED")
         self.assertTrue(result["pull_requests"][0]["sessions"])
 
+    def test_direct_review_requests_follow_the_viewer_across_pages_and_refreshes(self):
+        requested = dict(self.pull(9), draft=True, requested_reviewers=[{"login": "other"}, {"login": "ME"}])
+        other = dict(self.pull(8), requested_reviewers=[{"login": "other"}],
+                     assignees=[{"login": "me"}], requested_teams=[{"slug": "me"}])
+        closed = dict(self.pull(7, "closed"), requested_reviewers=[{"login": "me"}])
+        pages = self.reply([[other], [requested]])
+        with patch.object(pulls, "command", side_effect=[pages, self.reply(closed)]), \
+                patch("pr_review.forge.command", return_value=self.reply({"login": "me"})) as viewer:
+            result = self.request(refresh=True)
+        viewer.assert_called_once()
+        self.assertEqual(viewer.call_args.args[0], ["gh", "api", "--hostname", "github.com", "user"])
+        rows = result["pull_requests"]
+        self.assertEqual([(r["pr"], r["review_requested"]) for r in rows], [(9, True), (8, False), (7, False)])
+        self.assertTrue(all("requested_reviewers" not in r for r in rows))
+        with patch("pr_review.forge.command", side_effect=AssertionError("Cached open is local")):
+            self.assertEqual(self.request(), result)
+            with patch.object(pulls, "command", side_effect=[self.reply([[self.pull(9)]]), self.reply(closed)]):
+                self.assertFalse(self.request(refresh=True)["pull_requests"][0]["review_requested"])
+
+    def test_failed_viewer_lookup_preserves_last_review_requests(self):
+        pages = self.reply([[dict(self.pull(7), requested_reviewers=[{"login": "me"}])]])
+        with patch.object(pulls, "command", return_value=pages), \
+                patch("pr_review.forge.command", side_effect=[self.reply({"login": "me"}), self.reply({})]):
+            before = self.request(refresh=True)
+            with self.assertRaises(ApiError):
+                self.request(refresh=True)
+        self.assertEqual(self.request(), before)
+
     def test_failed_or_invalid_refresh_preserves_cached_list_and_drafts(self):
         with patch.object(pulls, "command", side_effect=[self.reply([[self.pull(8)]]), self.reply(self.pull(7))]):
             before = self.request(refresh=True)

@@ -15,6 +15,10 @@
 (defvar-local magit-auto-review--pulls nil)
 (defvar-local magit-auto-review--pulls-process nil)
 
+(defface magit-auto-review-assigned '((t :inherit highlight :weight bold))
+  "Open pull requests awaiting the current user's review."
+  :group 'magit-auto-review)
+
 (defvar magit-auto-review-pulls-mode-map
   (let ((map (make-sparse-keymap)))
     (set-keymap-parent map magit-section-mode-map)
@@ -64,11 +68,17 @@
                   (unless first (setq first (point)))
                   (when (and open (equal selected (alist-get 'pr row))) (setq current (point)))
                   (magit-insert-heading
-                    (format "#%s  %s · %s · %s"
-                            (alist-get 'pr row) (replace-regexp-in-string "[\n\r\t]" " " (alist-get 'title row))
-                            (if (equal (alist-get 'state row) "UNKNOWN") "state not checked"
-                              (if (magit-auto-review--true-p (alist-get 'draft row)) "DRAFT" (alist-get 'state row)))
-                            (if (alist-get 'sessions row) "saved review" "no saved review"))))))))))
+                    (propertize
+                     (format "#%s  %s%s · %s · %s"
+                             (alist-get 'pr row)
+                             (if (and open (magit-auto-review--true-p (alist-get 'review_requested row)))
+                                 (concat (propertize "ASSIGNED" 'face 'magit-auto-review-assigned) " · ")
+                               "")
+                             (replace-regexp-in-string "[\n\r\t]" " " (alist-get 'title row))
+                             (if (equal (alist-get 'state row) "UNKNOWN") "state not checked"
+                               (if (magit-auto-review--true-p (alist-get 'draft row)) "DRAFT" (alist-get 'state row)))
+                             (if (alist-get 'sessions row) "saved review" "no saved review"))
+                     'font-lock-face 'magit-section-heading)))))))))
     (goto-char (or current first (point-min)))
     (set-buffer-modified-p nil)))
 

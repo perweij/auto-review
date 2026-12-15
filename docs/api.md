@@ -68,7 +68,10 @@ and an open inline editor prevents structural refresh.
 Repository discovery is separate from saved review discovery. `pull-requests`
 returns `{repositories,repository,checked_at,pull_requests}`; each PR has `pr`,
 `repository`, `url`, `title`, `state`, and `sessions`. Cached GitHub rows also have
-`draft` and `head_branch`. An unrefreshed saved PR has state `UNKNOWN`. Multiple
+`draft` and `head_branch`. After a refresh, `review_requested` is true on open
+PRs where GitHub directly requests a review from the authenticated account.
+Team requests and PR assignees do not count. Older cached rows can omit this
+field. An unrefreshed saved PR has state `UNKNOWN`. Multiple
 repository remotes require an explicit `repository` selection before refresh;
 PR numbers and saved sessions are scoped to that repository.
 

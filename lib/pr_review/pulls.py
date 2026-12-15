@@ -75,6 +75,12 @@ def list_pulls(request):
         pulls = {pull['pr']: pull for pull in forge.list_changes(repository, cwd)}
         for number in sorted({s['pr'] for s in sessions} - pulls.keys()):
             pulls[number] = forge.listed_change(repository, number, cwd)
+        viewer = None
+        for pull in pulls.values():
+            reviewers = pull.pop("requested_reviewers", [])
+            if pull["state"] == "OPEN" and reviewers and viewer is None:
+                viewer = forge.account(project, cwd)["username"].casefold()
+            pull["review_requested"] = pull["state"] == "OPEN" and viewer in reviewers
         cache = {"checked_at": now(), "pull_requests": list(pulls.values())}
         atomic_json(cache_file, cache)  # A failed refresh never replaces the previous list.
     pulls = {p["pr"]: dict(p) for p in cache.get("pull_requests", [])}
