@@ -543,7 +543,8 @@ for the state model and features delegated to GitHub/Forge.
 Owner mode opens independently of saved reviewer runs. It keeps complete incoming
 discussions, unread/changed state, local triage, review verdicts, thread resolution,
 and outdated-code status separate. Opening Owner shows the saved discussions folded and refreshes them from the forge in the background.
-Local reload (`g`) checks Git commits. Use `G` to repeat the forge refresh.
+Local reload (`g`) checks Git commits. `G` refreshes the forge and checks
+local commits against the updated view.
 
 ### Importing findings
 
@@ -567,6 +568,14 @@ reply destination: their fixes can be associated with commits, but do not genera
 fixed-in replies. Published feedback retains its normal thread/timeline reply flow.
 
 ### Preparing and committing fixes
+
+| Start with | Commit the verified changes | After pushing in Magit |
+|---|---|---|
+| `f` | Press `m` on the fix to stage changes and open the prepared commit message. Confirm with `C-c C-c`. | `G` checks the push. Press `a` to link commits and stage replies, then `P` to preview. |
+| `C-u f` | Owner commits and stages replies automatically. Use `C-u m` for Magit status. | `G` checks the push. Press `P` to preview the staged replies. |
+
+For eligible open threads, choose **Resolve on publication** (`r`) in the preview.
+Refreshing alone never publishes a reply or resolves a thread.
 
 After a group fix finishes, its logical fixes normally become separate commits.
 Related findings may share one fix. Under **Fixes**, expand the batch to see the

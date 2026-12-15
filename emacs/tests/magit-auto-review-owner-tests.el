@@ -455,7 +455,43 @@
        (should (string-match-p "Replies are published" (magit-auto-review-owner--next-step batch)))
        (setf (alist-get 'replies view) nil
              (alist-get 'reply_issues batch) '(((kind . "awaiting_push") (reason . "Push required"))))
-       (should (string-match-p "push required before creating" (magit-auto-review-owner--next-step batch)))))))
+       (should (string-match-p "Push unconfirmed" (magit-auto-review-owner--next-step batch)))))))
+
+(ert-deftest owner/manual-commit-guidance-follows-the-fetched-branch ()
+  (owner-test-buffer
+   (let* ((view (owner-test-view))
+          (batch (car (alist-get 'batches view))))
+     (setf (alist-get 'replies view) nil
+           (alist-get 'can_reply (car (alist-get 'feedback view))) t
+           (alist-get 'review batch) '((outcomes . (((item . "thread:T1") (status . "fixed")))))
+           (alist-get 'auto_commit batch) :false
+           (alist-get 'batches view) (list batch)
+           (alist-get 'change view) '((source . ((head . "base")))))
+     (magit-auto-review-owner--accept view)
+     (should (string-search "m stages the verified changes" (owner-test-visible-text)))
+     (should (string-search "C-u m opens status only" (owner-test-visible-text)))
+     (setf (alist-get 'commit_match batch) '((commit . "fix"))
+           (alist-get 'batches view) (list batch))
+     (should (string-search "Push unconfirmed" (magit-auto-review-owner--refresh-summary view)))
+     (setf (alist-get 'head (alist-get 'source (alist-get 'change view))) "fix")
+     (magit-auto-review-owner--accept view)
+     (should (string-search "Push confirmed. Press a" (owner-test-visible-text)))
+     (should (string-search "a link commits and stage replies" (owner-test-visible-text)))
+     (should-not (string-search "f fix ·" (owner-test-visible-text)))
+     (should-not (string-search "Magit" (magit-auto-review-owner--refresh-summary view)))
+     ;; An earlier association attempt can still have a saved push warning.
+     (setf (alist-get 'associations batch) '(("thread:T1" . ((commits . ("fix"))))
+                                             ("thread:T2" . ((commits . ("fix")))))
+           (alist-get 'reply_issues batch) '(((kind . "awaiting_push")))
+           (alist-get 'batches view) (list batch)
+           (alist-get 'worktree view) temporary-file-directory
+           (alist-get 'head (alist-get 'source (alist-get 'change view))) "later")
+     (cl-letf (((symbol-function 'magit-rev-ancestor-p)
+                (lambda (sha head) (and (equal sha "fix") (equal head "later")))))
+       (magit-auto-review-owner--accept view)
+       (should (string-search "Push confirmed" (magit-auto-review-owner--next-step batch)))
+       (setf (alist-get 'head (alist-get 'source (alist-get 'change view))) "unrelated")
+       (should (string-search "Push unconfirmed" (magit-auto-review-owner--next-step batch)))))))
 
 (ert-deftest owner/dashboard-shows-push-before-preview-for-mixed-staged-replies ()
   (owner-test-buffer

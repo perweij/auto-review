@@ -1485,6 +1485,19 @@ class OwnerTest(unittest.TestCase):
         self.assertIn("+fixed", plan["batch_diff"])
         self.assertEqual(view["batches"][-1]["baseline"], self.head)
 
+    def test_forge_refresh_detects_manual_commit_without_staging_replies(self):
+        self.fix()
+        sha = self.commit_fix()
+        view = self.request("owner-refresh")
+        self.assertEqual(view["change"]["source"]["head"], sha)
+        self.assertEqual(view["batches"][-1]["commit_match"], {"commit": sha})
+        self.assertFalse(view["replies"])
+        self.assertFalse(self.posts)
+        view = self.request("owner-associate")
+        self.assertEqual(len(view["replies"]), 2)
+        self.assertTrue(all(r["commits"] == [sha] and r["status"] == "staged" for r in view["replies"]))
+        self.assertFalse(self.posts)
+
     def test_exact_commit_is_staged_only_after_push_and_replies_to_both_threads(self):
         self.fix()
         sha = self.commit_fix(push=False)

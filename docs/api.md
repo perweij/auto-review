@@ -216,7 +216,7 @@ from. Frontends resolve the repository before reading or saving its preference.
 | `owner-discover` | `cwd`, optional `repository`, `pr` | `{sessions}` for the Git common directory |
 | `owner-read` | `session` | Saved owner view; available while a fix runs |
 | `owner-reconcile` | `session` | Check local commits and finish matching local findings; return owner view plus `reconciliation` |
-| `owner-refresh` | `session`, `revision` | Fetch complete GitHub discussions and metadata; return owner view |
+| `owner-refresh` | `session`, `revision` | Fetch forge discussions and metadata, check existing replies and reconcile local fix commits. Return the Owner view with `reconciliation` |
 | `owner-mutate` | `session`, `revision`, `operation`, operation-specific fields below | Local atomic change; return owner view |
 | `owner-fix` | `session`, `revision`, `items` or `batch`, optional controls below | Plan/fix/review or resume; return owner view |
 | `owner-diff` | `session`, `batch`, optional `task` or `unit` | `{diff,before,after}` for a retained task, logical commit, or batch |

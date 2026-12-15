@@ -80,7 +80,8 @@ def dispatch(request):
             if any(r.get("commits") and r["status"] != "published" for r in state["replies"]):
                 owner_publication.invalidate(session, state, owner_git.fetch_head(session, state))
                 session.save(state)
-            return session.view(state)
+            # A user can commit and push in Magit, then go straight to G.
+            return owner_completion.reconcile(session, state)
         if name == "owner-mutate":
             return mutate(session, state, request)
         if name == "owner-associate":
