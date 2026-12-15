@@ -54,3 +54,11 @@ saves time and tokens:
   once; note this in the change.
 - Tests: same-provider model/effort change resumes the saved session with new
   arguments; provider change starts fresh; the attempt records the actual choice.
+
+## Move project-specific checks out of the issue verification parser
+
+`lib/pr_review/issue_verification.py` hardcodes the exact command
+`pre-commit run pg_format --all-files --show-diff-on-failure` for automatic
+evidence collection. Consider letting a project's environment verification
+profile declare such commands. Preserve the existing requirement that the
+approved issue specification calls for the check.

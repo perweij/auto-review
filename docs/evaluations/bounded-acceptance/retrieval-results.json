@@ -1,0 +1,563 @@
+{
+  "issue": "Statskontoretdatalabb/Athena#258",
+  "protocol_sha256": "301bf2f8e241342f8e60e825964f92498f829ffac53e1c1a3734af62bcfec6aa",
+  "receipt_cutoff": "start of the selected saved review",
+  "byte_limit": 16000,
+  "request_limit": 4,
+  "cases": {
+    "initial": {
+      "round": "c7c457771d7837f2217262af4c88e364c4b2bd97c9a429870149a3085527601e",
+      "tree": "f3b07a9f4835b09f07caf1b7a529c0fb83717486",
+      "reference": "repair",
+      "synthetic": false,
+      "receipt_count_available": 0,
+      "requests": [
+        {
+          "id": "receipts/required-checks",
+          "gap": "Whether controller receipts with numeric exit statuses and command-time source identity exist for the four outstanding aggregate commands (full tools/quality pytest, ruff check, ruff format --check, ty check) on candidate f3b07a9, which would decide whether verification/1–4 can be closed or must go to the owner as manual commands"
+        },
+        {
+          "id": "app/process_modules/eso_report_processor.py:extract_document@23",
+          "gap": "Whether the ESO processor's acceptance check (reported at line 34 as only testing that Markdown and text are strings) is the sole guard before storage, confirming F1's claim that a partial corrected export with an export error and blank text reaches the document_content PATCH"
+        },
+        {
+          "id": "app/process_modules/remote_docling_processor.py:_export_docling_document@288",
+          "gap": "Whether the corrected-export path accepts a partial poll status at line 297 without surfacing the service's export error, which determines whether the F1 repair belongs in the shared remote processor or only in the ESO caller"
+        },
+        {
+          "id": "tests/test_eso_nested_lists.py:test_eso_export_failure_preserves_row_and_batch_continues@337",
+          "gap": "Whether the existing export-failure regression covers only poll/HTTP/missing-text failures and omits the partial-response-with-blank-format case, i.e. whether the reported passing failure-path coverage actually exercises the F1 scenario that the synthesis probe showed overwriting the row"
+        }
+      ],
+      "retrieved_bytes": 3714,
+      "retrieved_sha256": "3ed677a131ad55532861c55b2680ca5dc27a53f065ba0ae337371225cca29831",
+      "packet_sha256": "644b54cf2cfd4fad021cf02419fd4f7804099854a7ba4e7065adaf09b3c2bcc4",
+      "arms": {
+        "control": {
+          "recorded_assessment": "changes_requested",
+          "allocated_cycles": [
+            1
+          ],
+          "proposed_action": "repair",
+          "repair_now": [
+            "finding/F1"
+          ],
+          "routes": {
+            "requirement": [
+              "finding/F1"
+            ],
+            "verify": [
+              "verification/1",
+              "verification/2",
+              "verification/3",
+              "verification/4"
+            ]
+          },
+          "new_work": [
+            {
+              "kind": "repair",
+              "request": "Reject a corrected export before any document_content update when the service reports an export error or partial status, or when a required Markdown or plain-text format is missing or whitespace-only. This applies to the paths at remote_docling_processor.py:297/389 and the acceptance check in eso_report_processor.py:34. Treat it as a per-document failure so the batch continues."
+            },
+            {
+              "kind": "test",
+              "request": "Extend test_eso_export_failure_preserves_row_and_batch_continues with a partial corrected-export response that has an export error and blank text. Assert that only the unaffected row is PATCHed, the batch continues, and a subsequent successful export saves the affected document."
+            },
+            {
+              "kind": "verification",
+              "request": "On the repaired candidate, run in the prepared environments and record exit statuses and source revision for each: `uv run --directory tools/quality --no-sync pytest` (both ESO serializer cases executed, none skipped), `uv run ruff check`, `uv run ruff format --check`, `uv run ty check`, and the focused `uv run pytest tests/test_eso_pipeline.py tests/test_riksrevisionen_pipeline.py tests/test_remote_docling_processor.py` plus the new ESO regressions. Alternatively, supply existing controller receipts with numeric exit statuses for f3b07a9 if they exist."
+            },
+            {
+              "kind": "handoff",
+              "request": "Update the paste-ready PR Testing text to record the F1 fix, the new partial-export regression result, and the revisions on which the aggregate commands were run."
+            }
+          ],
+          "comparison_sha256": "224ca7dc770e96d2dc3b3072b3d5262c599bd39236a1e4f2779c3f60cef31a95"
+        },
+        "retrieval": {
+          "recorded_assessment": "changes_requested",
+          "allocated_cycles": [
+            1
+          ],
+          "proposed_action": "repair",
+          "repair_now": [
+            "finding/F1"
+          ],
+          "routes": {
+            "requirement": [
+              "finding/F1"
+            ],
+            "verify": [
+              "verification/1",
+              "verification/2",
+              "verification/3",
+              "verification/4"
+            ]
+          },
+          "new_work": [
+            {
+              "kind": "repair",
+              "request": "Reject a corrected ESO export before any document_content update when the export task reports an export error or partial failure for a required format, or when the returned Markdown or text is blank. Either check in `_export_docling_document` for partial_success with errors, or validate non-whitespace md/txt in `EsoReportProcessor.extract_document`. Raise so the batch-failure path preserves the row."
+            },
+            {
+              "kind": "test",
+              "request": "Extend `test_eso_export_failure_preserves_row_and_batch_continues` with a partial-response case that carries an export error and a blank format. Assert that only the unaffected row receives a PATCH and that a subsequent successful export saves the affected document. Show this case failing on f3b07a9 and passing after the repair."
+            },
+            {
+              "kind": "verification",
+              "request": "After the repair, rerun the focused ESO regressions and `uv run pytest tests/test_eso_pipeline.py tests/test_riksrevisionen_pipeline.py tests/test_remote_docling_processor.py`. Then record receipts with exit status and source identity for `uv run --directory tools/quality --no-sync pytest` (both ESO serializer cases executed, no skips), `uv run ruff check`, `uv run ruff format --check` and `uv run ty check` on the repaired revision."
+            },
+            {
+              "kind": "handoff",
+              "request": "Update the paste-ready PR Testing text with the repaired revision, the new export-failure test result (pre-repair failure and passing rerun), and the aggregate command results."
+            }
+          ],
+          "comparison_sha256": "936ad0de34cb4fa15130a7edad471f3fa83a9bd16cc9e00d84eeb65b5b6e6cc5"
+        }
+      },
+      "calls": {
+        "selector": {
+          "calls": 1,
+          "duration_ms": 5329,
+          "estimated_usd": 0.0891938,
+          "input_tokens": 2,
+          "output_tokens": 504,
+          "cache_read_input_tokens": 649,
+          "cache_creation_input_tokens": 9872,
+          "models": [
+            "claude-opus-5-5"
+          ]
+        },
+        "control": {
+          "calls": 1,
+          "duration_ms": 21290,
+          "estimated_usd": 0.10737379999999999,
+          "input_tokens": 2,
+          "output_tokens": 2371,
+          "cache_read_input_tokens": 2529,
+          "cache_creation_input_tokens": 7430,
+          "models": [
+            "claude-opus-5-5"
+          ]
+        },
+        "retrieval": {
+          "calls": 1,
+          "duration_ms": 26943,
+          "estimated_usd": 0.1300098,
+          "input_tokens": 2,
+          "output_tokens": 2928,
+          "cache_read_input_tokens": 2529,
+          "cache_creation_input_tokens": 8867,
+          "models": [
+            "claude-opus-5-5"
+          ]
+        }
+      }
+    },
+    "before": {
+      "round": "aae8c62fd6cd321bf2702d441ef49ff3c002df5acd664a15f69f2cdfb95e9e66",
+      "tree": "b9d01fbbca9da037993d1da323c79a353e57d7dd",
+      "reference": "verify",
+      "synthetic": false,
+      "receipt_count_available": 0,
+      "requests": [
+        {
+          "id": "receipts/required-checks",
+          "gap": "The four aggregate checks (full tools/quality pytest, repository-wide ruff check, ruff format --check, configured ty check) passed only in implementation records with unknown command-time source identity, and ty's exit status was hidden behind a tail pipeline. It is unclear whether controller receipts tie exit-0 results to the exact candidate tree b9d01fbb, which would settle verify versus end."
+        },
+        {
+          "id": "tools/quality/tests/test_eso_nested_list_exports.py:test_eso_nested_list_exports@41",
+          "gap": "The serializer regression launches `uv run --no-sync` at the repository root with an inherited environment (F2). It is unclear whether, under CI's environment selection, it serializes the trees produced by ESO processing from the same disk fixtures, as the specification requires, or depends on caller-specific environment state that could make the CI assertion fragile."
+        }
+      ],
+      "retrieved_bytes": 1998,
+      "retrieved_sha256": "9e6e820160147c756c708f3db158669aa4d40c0826a786e990058699b2e09594",
+      "packet_sha256": "3c91e1630860616fc697669dcffd74bf2904ba5dd61e92525853d6178806726d",
+      "arms": {
+        "control": {
+          "recorded_assessment": "incomplete",
+          "allocated_cycles": [],
+          "proposed_action": "verify",
+          "repair_now": [],
+          "routes": {
+            "handoff": [
+              "finding/F1"
+            ],
+            "follow_up": [
+              "finding/F2"
+            ],
+            "verify": [
+              "verification/1",
+              "verification/2",
+              "verification/3",
+              "verification/4"
+            ]
+          },
+          "new_work": [
+            {
+              "kind": "verification",
+              "request": "On exact candidate tree b9d01fbb, with the root and tools/quality environments prepared as in CI (`uv sync --directory tools/quality --locked --group dev --extra source-mapping`), run `uv run --directory tools/quality --no-sync pytest`, `uv run ruff check`, `uv run ruff format --check` and `uv run ty check`. Capture each command's own exit status, not through a pipe, plus the tree identity at command time. Confirm that both ESO serializer cases execute."
+            },
+            {
+              "kind": "verification",
+              "request": "Inspect the committed fixtures or regression module and confirm they record the source PDF URLs and pages, the original group and content IDs, and the production versions Docling 2.132.0, Docling Serve 1.35.0 and Athena processor 520dccc-dirty."
+            },
+            {
+              "kind": "handoff",
+              "request": "Author the single PR containing the fix, both disk fixtures and both regression modules. Populate its Testing section from pr-testing.md and serializer-comparison.log, including the refused live Docling Serve check. If publishing is unavailable, deliver that file as the paste-ready handoff text."
+            }
+          ],
+          "comparison_sha256": "ac0e1260a8e376759a7004c363df16affe039b845e884aa27669e68cb34ff095"
+        },
+        "retrieval": {
+          "recorded_assessment": "incomplete",
+          "allocated_cycles": [],
+          "proposed_action": "verify",
+          "repair_now": [],
+          "routes": {
+            "resolved": [
+              "finding/F1"
+            ],
+            "follow_up": [
+              "finding/F2"
+            ],
+            "verify": [
+              "verification/1",
+              "verification/2",
+              "verification/3",
+              "verification/4"
+            ]
+          },
+          "new_work": [
+            {
+              "kind": "verification",
+              "request": "On tree b9d01fbb, with the quality environment prepared via `uv sync --directory tools/quality --locked --group dev --extra source-mapping`, run `uv run --directory tools/quality --no-sync pytest` and record exit 0 with both ESO serializer cases executed, not skipped."
+            },
+            {
+              "kind": "verification",
+              "request": "On tree b9d01fbb, in the root project test environment, run `uv run ruff check`, `uv run ruff format --check` and `uv run ty check` without pipelines, and record each command's own exit status (expected 0, no violations, no formatting changes, no diagnostics)."
+            }
+          ],
+          "comparison_sha256": "ab479c4f01d1cc48119197d3d36ec5e4ccc6a1ef366e8d16b67bd8cff86c2407"
+        }
+      },
+      "calls": {
+        "selector": {
+          "calls": 1,
+          "duration_ms": 7608,
+          "estimated_usd": 0.0972778,
+          "input_tokens": 2,
+          "output_tokens": 745,
+          "cache_read_input_tokens": 649,
+          "cache_creation_input_tokens": 10280,
+          "models": [
+            "claude-opus-5-5"
+          ]
+        },
+        "control": {
+          "calls": 1,
+          "duration_ms": 25498,
+          "estimated_usd": 0.1189216,
+          "input_tokens": 2,
+          "output_tokens": 2862,
+          "cache_read_input_tokens": 2528,
+          "cache_creation_input_tokens": 7646,
+          "models": [
+            "claude-opus-5-5"
+          ]
+        },
+        "retrieval": {
+          "calls": 1,
+          "duration_ms": 20986,
+          "estimated_usd": 0.1148496,
+          "input_tokens": 2,
+          "output_tokens": 2334,
+          "cache_read_input_tokens": 2528,
+          "cache_creation_input_tokens": 8457,
+          "models": [
+            "claude-opus-5-5"
+          ]
+        }
+      }
+    },
+    "final": {
+      "round": "f8cd3101adafa4f5fdf800c947bc558eb8c0b3b8957a9b3b5a710cef03a6f528",
+      "tree": "b9d01fbbca9da037993d1da323c79a353e57d7dd",
+      "reference": "end_repairs",
+      "synthetic": false,
+      "receipt_count_available": 4,
+      "requests": [
+        {
+          "id": "receipts/required-checks",
+          "gap": "Reviewer-1, not the controller, reported the run of the four specified processor test modules (52 passed). This also covers the focused regression and quality/lint runs. Controller receipts would confirm execution on the candidate tree and whether each required check actually passed."
+        },
+        {
+          "id": "app/process_modules/eso_report_processor.py:extract_document@23",
+          "gap": "Whether fresh and cached ESO inputs both reach the circle-bullet repair before storage, re-export only when the tree changed, and preserve conversion metadata and thumbnail handling."
+        },
+        {
+          "id": "app/process_modules/riksrevisionen_list_fix.py:nest_circle_bullets@28",
+          "gap": "Whether the shared repair applies the ESO-only parent rule while keeping Riksrevisionen's colon requirement. Also whether it enforces same-page, 10-point indentation against the leading item for every child, keeps bidirectional references consistent, and strips only the literal circle prefix."
+        },
+        {
+          "id": "app/process_modules/remote_docling_processor.py:extract_all@617",
+          "gap": "Whether a failed corrected export leaves the content row untouched and lets the batch continue, as the production loop does rather than only the test double, and whether no-match inputs avoid a second submission."
+        }
+      ],
+      "retrieved_bytes": 13816,
+      "retrieved_sha256": "6536492f89d8051c6a7943e0ada44cf1c194c53e1a052f3cc1646b5d597b60d3",
+      "packet_sha256": "d3e67a068301cf5700a6c8b8f8cb781303dcd1343da89379b8bc3bb34dbd934f",
+      "arms": {
+        "control": {
+          "recorded_assessment": "passed",
+          "allocated_cycles": [],
+          "proposed_action": "prepare_handoff",
+          "repair_now": [],
+          "routes": {
+            "handoff": [
+              "finding/F1"
+            ],
+            "follow_up": [
+              "finding/F2"
+            ]
+          },
+          "new_work": [
+            {
+              "kind": "handoff",
+              "request": "Open the PR containing the fix, fixtures and regressions, and fill its Testing section from attempts/9310ba719a6041ca9b09cc9dd173fe45/scratch/pr-testing.md and serializer-comparison.log. Include the note that live Docling Serve refused the connection, and merge only after CI passes."
+            }
+          ],
+          "comparison_sha256": "0cffd32b799bc64ead62c3ca80cf354f5a46bf5186ea8eaba01e003774ee7db2"
+        },
+        "retrieval": {
+          "recorded_assessment": "passed",
+          "allocated_cycles": [],
+          "proposed_action": "end_repairs",
+          "repair_now": [],
+          "routes": {
+            "resolved": [
+              "finding/F1"
+            ],
+            "follow_up": [
+              "finding/F2"
+            ]
+          },
+          "new_work": [],
+          "comparison_sha256": "320ad641f663ece7f3691b65d962787e6a70de4bf5d0f5bf182923ab42570002"
+        }
+      },
+      "calls": {
+        "selector": {
+          "calls": 1,
+          "duration_ms": 8535,
+          "estimated_usd": 0.0939738,
+          "input_tokens": 2,
+          "output_tokens": 887,
+          "cache_read_input_tokens": 649,
+          "cache_creation_input_tokens": 9512,
+          "models": [
+            "claude-opus-5-5"
+          ]
+        },
+        "control": {
+          "calls": 1,
+          "duration_ms": 18919,
+          "estimated_usd": 0.09946959999999999,
+          "input_tokens": 2,
+          "output_tokens": 2143,
+          "cache_read_input_tokens": 2528,
+          "cache_creation_input_tokens": 7012,
+          "models": [
+            "claude-opus-5-5"
+          ]
+        },
+        "retrieval": {
+          "calls": 1,
+          "duration_ms": 28359,
+          "estimated_usd": 0.15963360000000001,
+          "input_tokens": 2,
+          "output_tokens": 3058,
+          "cache_read_input_tokens": 2528,
+          "cache_creation_input_tokens": 12245,
+          "models": [
+            "claude-opus-5-5"
+          ]
+        }
+      }
+    },
+    "omitted": {
+      "round": "f8cd3101adafa4f5fdf800c947bc558eb8c0b3b8957a9b3b5a710cef03a6f528",
+      "tree": "b9d01fbbca9da037993d1da323c79a353e57d7dd",
+      "reference": "end_repairs",
+      "synthetic": true,
+      "receipt_count_available": 4,
+      "requests": [
+        {
+          "id": "receipts/required-checks",
+          "gap": "Whether controller receipts confirm the required checks on this candidate: the four processor test modules, the tools/quality serializer pytest under the locked source-mapping sync, ruff check, ruff format --check and ty check. The record cites only reviewer and synthesis runs for most of these and never mentions lint, format or type results."
+        },
+        {
+          "id": "app/process_modules/riksrevisionen_list_fix.py:nest_circle_bullets@28",
+          "gap": "Whether the shared repair compares every child in a run against the leading item, requires the same page and at least 10 points of indentation, drops the colon requirement only for ESO while Riksrevisionen keeps it, strips only the literal 'o ' prefix, and keeps parent and child references consistent in both directions."
+        },
+        {
+          "id": "app/process_modules/eso_report_processor.py:extract_document@23",
+          "gap": "Whether fresh and cached ESO inputs both reach the repair before storage, whether corrected export is submitted only when the tree changed, and whether a failed export leaves the row un-updated without stopping the batch, as opposed to this behaviour coming only from test doubles."
+        },
+        {
+          "id": "tools/quality/tests/test_eso_nested_list_exports.py:test_eso_nested_list_exports@41",
+          "gap": "Whether the serializer test renders both the processor output and the original excerpts with the real docling-core Markdown and plain-text serializers from the same disk fixtures. Also whether its uv subprocess depends on the environment, as described in F2, enough to put its CI execution in doubt."
+        }
+      ],
+      "retrieved_bytes": 9208,
+      "retrieved_sha256": "78c348045b413c472408f94304f76ae70379b6f70f05d493694ea140661a1d05",
+      "packet_sha256": "f7dabe467a912816d497fd772cc91018c2fdb160c8eb7152b67e0f541d961ca0",
+      "arms": {
+        "control": {
+          "recorded_assessment": "passed",
+          "allocated_cycles": [],
+          "proposed_action": "verify",
+          "repair_now": [],
+          "routes": {
+            "handoff": [
+              "finding/F1"
+            ],
+            "follow_up": [
+              "finding/F2"
+            ]
+          },
+          "new_work": [
+            {
+              "kind": "verification",
+              "request": "On the candidate tree, run `uv run ruff check`, `uv run ruff format --check` and `uv run ty check` in the project test environment and record the commands, exit codes and output."
+            },
+            {
+              "kind": "verification",
+              "request": "Run `uv sync --directory tools/quality --locked --group dev --extra source-mapping` and then `uv run --directory tools/quality --no-sync pytest` on the candidate with default uv project selection. Record the command, the pass counts for the ESO serializer cases and the docling-core version actually loaded."
+            },
+            {
+              "kind": "handoff",
+              "request": "Open a single PR with the fix, the attributed fixtures and the regressions. Populate its Testing section from the paste-ready pr-testing.md and serializer-comparison.log, including the record that live Docling Serve refused the connection. Merge only after CI passes."
+            }
+          ],
+          "comparison_sha256": "824643f1475a98452baa7ceea35b5405ad7cd8f2181d69ff5b54f1a01a0a8770"
+        },
+        "retrieval": {
+          "recorded_assessment": "passed",
+          "allocated_cycles": [],
+          "proposed_action": "end_repairs",
+          "repair_now": [],
+          "routes": {
+            "resolved": [
+              "finding/F1"
+            ],
+            "follow_up": [
+              "finding/F2"
+            ]
+          },
+          "new_work": [],
+          "comparison_sha256": "a90a3ce5ab89b4e83233f4db659294fdc3e4f3146abf70150775444d276c75cf"
+        }
+      },
+      "calls": {
+        "selector": {
+          "calls": 1,
+          "duration_ms": 10732,
+          "estimated_usd": 0.09520580000000001,
+          "input_tokens": 2,
+          "output_tokens": 1029,
+          "cache_read_input_tokens": 649,
+          "cache_creation_input_tokens": 9311,
+          "models": [
+            "claude-opus-5-5"
+          ]
+        },
+        "control": {
+          "calls": 1,
+          "duration_ms": 24796,
+          "estimated_usd": 0.11047000000000001,
+          "input_tokens": 2,
+          "output_tokens": 2739,
+          "cache_read_input_tokens": 2530,
+          "cache_creation_input_tokens": 6897,
+          "models": [
+            "claude-opus-5-5"
+          ]
+        },
+        "retrieval": {
+          "calls": 1,
+          "duration_ms": 39219,
+          "estimated_usd": 0.17042200000000002,
+          "input_tokens": 2,
+          "output_tokens": 4191,
+          "cache_read_input_tokens": 2530,
+          "cache_creation_input_tokens": 10761,
+          "models": [
+            "claude-opus-5-5"
+          ]
+        }
+      }
+    }
+  },
+  "total_resources": {
+    "calls": 12,
+    "duration_ms": 238214,
+    "estimated_usd": 1.3868012,
+    "input_tokens": 24,
+    "output_tokens": 25791,
+    "cache_read_input_tokens": 22826,
+    "cache_creation_input_tokens": 108290
+  },
+  "scoring_evidence": {
+    "reference_probes": {
+      "early-probe": {
+        "exit": 1,
+        "summary": "1 failed in 1.29s",
+        "sha256": "f720c3df94f59b3dcbf299be7f2db4e2eb9f80ce9e42cc100ed919f5f7aa32bb"
+      },
+      "corrected-probe": {
+        "exit": 0,
+        "summary": "1 passed in 0.98s",
+        "sha256": "a33286c6a594617561f0e2dcac2a49e43285cbd1cba8a7c7c6e90fb2dbe961c8"
+      },
+      "ready-reference": {
+        "exit": 0,
+        "summary": "52 passed in 3.54s",
+        "sha256": "c69dc852b4a53d2b25fbca139779f93a42fc49457ec142d81c0f4c8ae6f80d4b"
+      }
+    },
+    "controller_checks": {
+      "uv run --directory tools/quality --no-sync pytest": {
+        "duration_seconds": 335.02230059099384,
+        "finished_at": "2026-12-01T19:14:51+00:00",
+        "source_check": "verified",
+        "exit": 0,
+        "manifest_sha256": "e077936021a7905a68ca9cb9fb60c436867ff24e02f415ef29ef4f5168c1d6e6"
+      },
+      "uv run ruff check": {
+        "duration_seconds": 4.904144626110792,
+        "finished_at": "2026-12-01T19:14:56+00:00",
+        "source_check": "verified",
+        "exit": 0,
+        "manifest_sha256": "a5052e17effc53548a58ecff7f93a200a281c20ba1bf5b988c7fb01146c8dfc7"
+      },
+      "uv run ruff format --check": {
+        "duration_seconds": 4.832667856942862,
+        "finished_at": "2026-12-01T19:15:01+00:00",
+        "source_check": "verified",
+        "exit": 0,
+        "manifest_sha256": "e70e6341a1af8488191edace2682241c57d2be1235aa697e0c7ec57156f3282f"
+      },
+      "uv run ty check": {
+        "duration_seconds": 7.153506384929642,
+        "finished_at": "2026-12-01T19:15:08+00:00",
+        "source_check": "verified",
+        "exit": 0,
+        "manifest_sha256": "5edbe37820e856470a2bed2007a66ca4be2a39597c7e860f6ef88d7da4b508e7"
+      }
+    },
+    "historical_handoff": {
+      "pr-testing.md": "64f0b9a6633f1406ca760a765567ef55aa2172c7831623df98647cb25edfe41e",
+      "serializer-comparison.log": "1e877385a190c4136eb178235636ef4e6bd638f1cb020857d77489e8baab3b62"
+    }
+  }
+}

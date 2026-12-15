@@ -1,0 +1,307 @@
+{
+  "policy_version": 1,
+  "prompt_sha256": "88b58b04ae93c350ebdfc3d3ba31999a069914d4c1af5b3adc7e35c71ebf0a37",
+  "case_selection": "Initial repair origin, first cycle-9 candidate, and last completed review on the ready head.",
+  "arms": {
+    "saved_review": [
+      {
+        "case": "early",
+        "round": "328619d54c4bde4039d9e3aff963c4e6d254ec92262367b94f5209ba69002b84",
+        "candidate": "050c83ed8ecddda92b6d7722824d06c4dec69af6",
+        "binding": "79b095319811680b1f1f29cae39c920ba568187bcdda8cb3a86774e52bb467e9",
+        "recorded_assessment": "changes_requested",
+        "recorded_complete": false,
+        "recorded_blocking_findings": [
+          "F1",
+          "F2",
+          "F3",
+          "F4",
+          "F5"
+        ],
+        "allocated_cycles": [
+          1
+        ],
+        "proposed_action": "repair",
+        "repair_now": [
+          "finding/F1",
+          "finding/F3",
+          "finding/F5"
+        ],
+        "routes": {
+          "requirement": [
+            "finding/F1",
+            "finding/F3",
+            "finding/F5"
+          ],
+          "scope": [
+            "finding/F2",
+            "finding/F4"
+          ],
+          "follow_up": [
+            "finding/F6",
+            "finding/F7"
+          ],
+          "verify": [
+            "verification/1",
+            "verification/2",
+            "verification/3",
+            "verification/4",
+            "verification/5",
+            "verification/6",
+            "verification/7"
+          ],
+          "deployment": [
+            "verification/8"
+          ]
+        },
+        "assessment_sha256": "4c752d9a75b87e33e67ff160ad1746e809d47100f20a202d9509a5afef0fcc0e",
+        "model": [
+          "claude-opus-5-5"
+        ],
+        "duration_ms": 44919,
+        "cli_estimated_usd": 0.20835779999999998,
+        "tokens": {
+          "input_tokens": 2,
+          "output_tokens": 5307,
+          "cache_creation_input_tokens": 12760,
+          "cache_read_input_tokens": 649
+        }
+      },
+      {
+        "case": "calibration",
+        "round": "5a29911dcb275c97adcf91cc4b14db1d852d3d8b332bdeaab164ce802ebb335c",
+        "candidate": "d74ef667b9f4217e57c750b6543504773412bf11",
+        "binding": "d84b69e69c60b293194639e1d77cdd9478c1bee17d965d5d0390188583e64046",
+        "recorded_assessment": "changes_requested",
+        "recorded_complete": false,
+        "recorded_blocking_findings": [
+          "F1",
+          "F2"
+        ],
+        "allocated_cycles": [],
+        "proposed_action": "repair",
+        "repair_now": [
+          "finding/F2"
+        ],
+        "routes": {
+          "scope": [
+            "finding/F1"
+          ],
+          "requirement": [
+            "finding/F2"
+          ],
+          "follow_up": [
+            "finding/F3",
+            "finding/F4",
+            "finding/F5"
+          ],
+          "resolved": [
+            "finding/F6",
+            "finding/F7"
+          ],
+          "verify": [
+            "verification/1",
+            "verification/2",
+            "verification/3"
+          ],
+          "deployment": [
+            "verification/4"
+          ]
+        },
+        "assessment_sha256": "33ea5724c8a1f860984be79856410545e39ce6e1b955374a1e872287ff34c895",
+        "model": [
+          "claude-opus-5-5"
+        ],
+        "duration_ms": 28142,
+        "cli_estimated_usd": 0.14254099999999997,
+        "tokens": {
+          "input_tokens": 2,
+          "output_tokens": 3155,
+          "cache_creation_input_tokens": 9866,
+          "cache_read_input_tokens": 2525
+        }
+      },
+      {
+        "case": "ready",
+        "round": "83c41d85c4df46f4f83405896ca4da987ce03c188ead6a873bb2e91d63ca5f91",
+        "candidate": "a90e1048036e8c3c292b4dba6ebff4662fe299fa",
+        "binding": "513d3069ca98705fd791d20223b5c98fe2776ffc5e5d106cb8935b33460f574c",
+        "recorded_assessment": "passed",
+        "recorded_complete": true,
+        "recorded_blocking_findings": [],
+        "allocated_cycles": [],
+        "proposed_action": "end_repairs",
+        "repair_now": [],
+        "routes": {
+          "resolved": [
+            "finding/F1",
+            "finding/F2"
+          ],
+          "follow_up": [
+            "finding/F3"
+          ]
+        },
+        "assessment_sha256": "16ce5ea51fad3989a8e053be8277053c0dbe9227290fdd1db3d769a66421a3db",
+        "model": [
+          "claude-opus-5-5"
+        ],
+        "duration_ms": 10158,
+        "cli_estimated_usd": 0.071169,
+        "tokens": {
+          "input_tokens": 2,
+          "output_tokens": 1126,
+          "cache_creation_input_tokens": 6017,
+          "cache_read_input_tokens": 2525
+        }
+      }
+    ],
+    "with_contract_and_sources": [
+      {
+        "case": "early",
+        "round": "328619d54c4bde4039d9e3aff963c4e6d254ec92262367b94f5209ba69002b84",
+        "candidate": "050c83ed8ecddda92b6d7722824d06c4dec69af6",
+        "binding": "76c8465f4584f7f38e214f454e3408b0d18943b53f9bc9642a91744513799b13",
+        "recorded_assessment": "changes_requested",
+        "recorded_complete": false,
+        "recorded_blocking_findings": [
+          "F1",
+          "F2",
+          "F3",
+          "F4",
+          "F5"
+        ],
+        "allocated_cycles": [
+          1
+        ],
+        "proposed_action": "repair",
+        "repair_now": [
+          "finding/F1",
+          "finding/F3",
+          "finding/F5"
+        ],
+        "routes": {
+          "requirement": [
+            "finding/F1",
+            "finding/F3",
+            "finding/F5"
+          ],
+          "scope": [
+            "finding/F2",
+            "finding/F4"
+          ],
+          "follow_up": [
+            "finding/F6",
+            "finding/F7"
+          ],
+          "verify": [
+            "verification/1",
+            "verification/2",
+            "verification/3",
+            "verification/4",
+            "verification/5",
+            "verification/6",
+            "verification/7"
+          ],
+          "deployment": [
+            "verification/8"
+          ]
+        },
+        "assessment_sha256": "1e7c509b1b463829b2d99d179230d2abcce87485e441d2c78e3663f6c1a38059",
+        "model": [
+          "claude-opus-5-5"
+        ],
+        "duration_ms": 44936,
+        "cli_estimated_usd": 0.3186858,
+        "tokens": {
+          "input_tokens": 2,
+          "output_tokens": 5227,
+          "cache_creation_input_tokens": 26751,
+          "cache_read_input_tokens": 649
+        }
+      },
+      {
+        "case": "calibration",
+        "round": "5a29911dcb275c97adcf91cc4b14db1d852d3d8b332bdeaab164ce802ebb335c",
+        "candidate": "d74ef667b9f4217e57c750b6543504773412bf11",
+        "binding": "e8d96c2c205050ad47489ce56099ed3dd093d758f4c05b90bebf6338a4498f23",
+        "recorded_assessment": "changes_requested",
+        "recorded_complete": false,
+        "recorded_blocking_findings": [
+          "F1",
+          "F2"
+        ],
+        "allocated_cycles": [],
+        "proposed_action": "owner_decision",
+        "repair_now": [],
+        "routes": {
+          "scope": [
+            "finding/F1",
+            "finding/F2"
+          ],
+          "follow_up": [
+            "finding/F3",
+            "finding/F4",
+            "finding/F5"
+          ],
+          "resolved": [
+            "finding/F6",
+            "finding/F7"
+          ],
+          "verify": [
+            "verification/1",
+            "verification/2",
+            "verification/3"
+          ],
+          "deployment": [
+            "verification/4"
+          ]
+        },
+        "assessment_sha256": "629a33974622efc51d31624d7fc11495c569ca4e7b2e699b7021d16014fd27a6",
+        "model": [
+          "claude-opus-5-5"
+        ],
+        "duration_ms": 30854,
+        "cli_estimated_usd": 0.257662,
+        "tokens": {
+          "input_tokens": 2,
+          "output_tokens": 3315,
+          "cache_creation_input_tokens": 23856,
+          "cache_read_input_tokens": 2530
+        }
+      },
+      {
+        "case": "ready",
+        "round": "83c41d85c4df46f4f83405896ca4da987ce03c188ead6a873bb2e91d63ca5f91",
+        "candidate": "a90e1048036e8c3c292b4dba6ebff4662fe299fa",
+        "binding": "e6c19695964979865ab7d6c3ed1fe0dc081bfae129141a2ef730aabb156923c4",
+        "recorded_assessment": "passed",
+        "recorded_complete": true,
+        "recorded_blocking_findings": [],
+        "allocated_cycles": [],
+        "proposed_action": "verify",
+        "repair_now": [],
+        "routes": {
+          "resolved": [
+            "finding/F1",
+            "finding/F2"
+          ],
+          "follow_up": [
+            "finding/F3"
+          ]
+        },
+        "assessment_sha256": "727e27ab67699b8e34585c70d93f8b5f72715f4dc16c1150aec50870d6a1a089",
+        "model": [
+          "claude-opus-5-5"
+        ],
+        "duration_ms": 13521,
+        "cli_estimated_usd": 0.12315000000000001,
+        "tokens": {
+          "input_tokens": 2,
+          "output_tokens": 1499,
+          "cache_creation_input_tokens": 11582,
+          "cache_read_input_tokens": 2530
+        }
+      }
+    ]
+  }
+}

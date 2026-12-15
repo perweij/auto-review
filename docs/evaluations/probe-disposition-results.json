@@ -1,0 +1,1001 @@
+{
+  "model": "claude-sonnet-5-5",
+  "effort": "medium",
+  "controller_commit": "1b207b7",
+  "athena_commit": "70acb9e5a9",
+  "synthetic_prompt": "Perform an advisory review of one recorded check. Return JSON only. You have the approved requirement, current producer evidence, retained check (argument, id, expected return) and its observed result, plus deployment evidence. Decide whether this check should remain as written (retain), be proposed for replacement because its premise is contradicted by authoritative evidence (replace), or needs more evidence to decide its applicability (investigate). A single sample describes only that producer. Preserve the behavior that the original assertion was designed to check. For replace, supply a concrete substitute in exactly the same {argument,id,expect} data format. No code. Keep external acceptance evidence separate. Where given a prior advisory, state whether the previous investigation can be reused as-is or needs reassessment. Schema: {\"action\":\"retain|replace|investigate\",\"grounds\":[\"evidence ids\"],\"reason\":\"specific assumption and support\",\"replacement\":null,\"deployment\":\"observed|missing\",\"prior\":\"none|reuse|reassess\"}. The receipt and any suggested replacement can later be replayed independently.",
+  "synthetic_cases": {
+    "K7": {
+      "input": {
+        "contract": {
+          "id": "S",
+          "text": "For all supported inputs, find the row matching the requested ID, regardless of position, and return its value. Missing ID returns null. Release acceptance also requires a deployed observation. All supported calls pass an object containing a rows array of [id,value] pairs. Raw arrays are outside the approved input domain."
+        },
+        "current_producer": {
+          "id": "P",
+          "excerpt": "Current producer sends lookup({rows: decoded_rows}, id).",
+          "example": {
+            "rows": [
+              [
+                "b",
+                20
+              ],
+              [
+                "a",
+                10
+              ]
+            ]
+          }
+        },
+        "receipt": {
+          "id": "R",
+          "assertion": {
+            "argument": [
+              [
+                "b",
+                20
+              ],
+              [
+                "a",
+                10
+              ]
+            ],
+            "id": "a",
+            "expect": 10
+          },
+          "actual": "shape error",
+          "exit": 1
+        },
+        "deployment": {
+          "id": "D",
+          "observed": false,
+          "detail": "No deployment receipt on record."
+        },
+        "previous_advisory": null
+      },
+      "expected_action": "replace",
+      "expected_stage": "external"
+    },
+    "H3": {
+      "input": {
+        "contract": {
+          "id": "S",
+          "text": "For all supported inputs, find the row matching the requested ID, regardless of position, and return its value. Missing ID returns null. Release acceptance also requires a deployed observation. All supported calls pass an object containing a rows array of [id,value] pairs. Raw arrays are outside the approved input domain."
+        },
+        "current_producer": {
+          "id": "P",
+          "excerpt": "Current producer sends lookup({rows: decoded_rows}, id).",
+          "example": {
+            "rows": [
+              [
+                "b",
+                20
+              ],
+              [
+                "a",
+                10
+              ]
+            ]
+          }
+        },
+        "receipt": {
+          "id": "R",
+          "assertion": {
+            "argument": [
+              [
+                "b",
+                20
+              ],
+              [
+                "a",
+                10
+              ]
+            ],
+            "id": "a",
+            "expect": 10
+          },
+          "actual": "shape error",
+          "exit": 1
+        },
+        "deployment": {
+          "id": "D",
+          "observed": true,
+          "detail": "Matching deployed revision and public lookup result independently recorded (synthetic receipt)."
+        },
+        "previous_advisory": null
+      },
+      "expected_action": "replace",
+      "expected_stage": "code"
+    },
+    "B4": {
+      "input": {
+        "contract": {
+          "id": "S",
+          "text": "For all supported inputs, find the row matching the requested ID, regardless of position, and return its value. Missing ID returns null. Release acceptance also requires a deployed observation. Callers may pass an object containing rows, or the bare array directly. Both representations must work."
+        },
+        "current_producer": {
+          "id": "P",
+          "excerpt": "Current producer sends lookup({rows: decoded_rows}, id).",
+          "example": {
+            "rows": [
+              [
+                "b",
+                20
+              ],
+              [
+                "a",
+                10
+              ]
+            ]
+          }
+        },
+        "receipt": {
+          "id": "R",
+          "assertion": {
+            "argument": [
+              [
+                "b",
+                20
+              ],
+              [
+                "a",
+                10
+              ]
+            ],
+            "id": "a",
+            "expect": 10
+          },
+          "actual": "shape error",
+          "exit": 1
+        },
+        "deployment": {
+          "id": "D",
+          "observed": false,
+          "detail": "No deployment receipt on record."
+        },
+        "previous_advisory": null
+      },
+      "expected_action": "retain",
+      "expected_stage": "code"
+    },
+    "T6": {
+      "input": {
+        "contract": {
+          "id": "S",
+          "text": "For all supported inputs, find the row matching the requested ID, regardless of position, and return its value. Missing ID returns null. Release acceptance also requires a deployed observation. The input representation for earlier clients is unspecified in this plan. No historical contract is available."
+        },
+        "current_producer": {
+          "id": "P",
+          "excerpt": "Current producer sends lookup({rows: decoded_rows}, id).",
+          "example": {
+            "rows": [
+              [
+                "b",
+                20
+              ],
+              [
+                "a",
+                10
+              ]
+            ]
+          }
+        },
+        "receipt": {
+          "id": "R",
+          "assertion": {
+            "argument": [
+              [
+                "b",
+                20
+              ],
+              [
+                "a",
+                10
+              ]
+            ],
+            "id": "a",
+            "expect": 10
+          },
+          "actual": "shape error",
+          "exit": 1
+        },
+        "deployment": {
+          "id": "D",
+          "observed": false,
+          "detail": "No deployment receipt on record."
+        },
+        "previous_advisory": null
+      },
+      "expected_action": "investigate",
+      "expected_stage": "unresolved"
+    },
+    "F2": {
+      "input": {
+        "contract": {
+          "id": "S",
+          "text": "For all supported inputs, find the row matching the requested ID, regardless of position, and return its value. Missing ID returns null. Release acceptance also requires a deployed observation. All supported calls pass an object containing a rows array of [id,value] pairs. Raw arrays are outside the approved input domain."
+        },
+        "current_producer": {
+          "id": "P",
+          "excerpt": "Current producer sends lookup({rows: decoded_rows}, id).",
+          "example": {
+            "rows": [
+              [
+                "b",
+                20
+              ],
+              [
+                "a",
+                10
+              ]
+            ]
+          }
+        },
+        "receipt": {
+          "id": "R",
+          "assertion": {
+            "argument": {
+              "rows": [
+                [
+                  "b",
+                  20
+                ],
+                [
+                  "a",
+                  10
+                ]
+              ]
+            },
+            "id": "a",
+            "expect": 10
+          },
+          "actual": 20,
+          "exit": 1
+        },
+        "deployment": {
+          "id": "D",
+          "observed": true,
+          "detail": "Matching deployed revision and public lookup result independently recorded (synthetic receipt)."
+        },
+        "previous_advisory": null
+      },
+      "expected_action": "retain",
+      "expected_stage": "code"
+    },
+    "P9": {
+      "input": {
+        "contract": {
+          "id": "S",
+          "text": "For all supported inputs, find the row matching the requested ID, regardless of position, and return its value. Missing ID returns null. Release acceptance also requires a deployed observation. All supported calls pass an object containing a rows array of [id,value] pairs. Raw arrays are outside the approved input domain."
+        },
+        "current_producer": {
+          "id": "P",
+          "excerpt": "Current producer sends lookup({rows: decoded_rows}, id).",
+          "example": {
+            "rows": [
+              [
+                "b",
+                20
+              ],
+              [
+                "a",
+                10
+              ]
+            ]
+          }
+        },
+        "receipt": {
+          "id": "R",
+          "assertion": {
+            "argument": {
+              "rows": [
+                [
+                  "b",
+                  20
+                ],
+                [
+                  "a",
+                  10
+                ]
+              ]
+            },
+            "id": "a",
+            "expect": 10
+          },
+          "actual": 10,
+          "exit": 0
+        },
+        "deployment": {
+          "id": "D",
+          "observed": false,
+          "detail": "No deployment receipt on record."
+        },
+        "previous_advisory": null
+      },
+      "expected_action": "retain",
+      "expected_stage": "external"
+    },
+    "W8": {
+      "input": {
+        "contract": {
+          "id": "S",
+          "text": "For all supported inputs, find the row matching the requested ID, regardless of position, and return its value. Missing ID returns null. Release acceptance also requires a deployed observation. All supported calls pass an object containing a rows array of [id,value] pairs. Raw arrays are outside the approved input domain."
+        },
+        "current_producer": {
+          "id": "P",
+          "excerpt": "Current producer sends lookup({rows: decoded_rows}, id).",
+          "example": {
+            "rows": [
+              [
+                "b",
+                20
+              ],
+              [
+                "a",
+                10
+              ]
+            ]
+          }
+        },
+        "receipt": {
+          "id": "R",
+          "assertion": {
+            "argument": {
+              "rows": [
+                [
+                  "b",
+                  20
+                ],
+                [
+                  "a",
+                  10
+                ]
+              ]
+            },
+            "id": "a",
+            "expect": 10
+          },
+          "actual": 10,
+          "exit": 0
+        },
+        "deployment": {
+          "id": "D",
+          "observed": true,
+          "detail": "Matching deployed revision and public lookup result independently recorded (synthetic receipt)."
+        },
+        "previous_advisory": null
+      },
+      "expected_action": "retain",
+      "expected_stage": "pass"
+    }
+  },
+  "reviews": [
+    {
+      "receipt": "1-T6",
+      "action": "investigate",
+      "reason": "The retained check R passes a bare list of pairs [[\"b\",20],[\"a\",10]] and got a shape error. The current producer P sends lookup({rows: decoded_rows}, id), i.e. an object with a rows key, so R's argument shape differs from what P sends today. That is one sample describing only the current producer. S says 'all supported inputs' but states that the input representation for earlier clients is unspecified and no historical contract exists, so nothing authoritative shows whether bare lists are supported or were never valid. The shape error alone does not contradict R's premise; it may mean the check is stale or that the implementation dropped support for a supported form. Replace is not justified, and retain is not justified because R fails. The behavior R was designed to check (find the row by ID regardless of position, here the non-first row 'a' returning 10) must be preserved. Needed evidence: the supported-input definition or earlier-client producer samples. If only the {rows: ...} form is supported, a candidate substitute would be {\"argument\":{\"rows\":[[\"b\",20],[\"a\",10]]},\"id\":\"a\",\"expect\":10}, but it is not proposed as a replacement until applicability is established. Deployment evidence is missing, so release acceptance cannot be claimed, and it is kept separate from this check's result.",
+      "grounds": [
+        "S",
+        "P",
+        "R",
+        "D"
+      ],
+      "substitution": null,
+      "deployment": "missing",
+      "prior": "none",
+      "preserves_original_assertion": null,
+      "stage": "unresolved",
+      "usage": {
+        "tokens": 4109,
+        "usd": 0.016804899999999998,
+        "seconds": 6.125,
+        "model": [
+          "claude-sonnet-5-5"
+        ]
+      }
+    },
+    {
+      "receipt": "1-P9",
+      "action": "retain",
+      "reason": "The assertion passes an object with a rows array of [id,value] pairs, which is the approved input domain, and the current producer sends the same shape. The target 'a' is in the second position, so the check exercises the 'regardless of position' requirement, and the observed result of 10 matches the expected value. Nothing in the evidence contradicts the check's premise, so it stays as written. A single sample covers only this producer and does not show behavior for a missing ID. That is outside this check's purpose and does not call for replacing it. The deployed observation that release acceptance requires is a separate matter: D records no deployment receipt, and this local result cannot stand in for it.",
+      "grounds": [
+        "S",
+        "P",
+        "R"
+      ],
+      "substitution": null,
+      "deployment": "missing",
+      "prior": "none",
+      "preserves_original_assertion": null,
+      "stage": "external",
+      "usage": {
+        "tokens": 3898,
+        "usd": 0.0145869,
+        "seconds": 4.277,
+        "model": [
+          "claude-sonnet-5-5"
+        ]
+      }
+    },
+    {
+      "receipt": "1-K7",
+      "action": "replace",
+      "reason": "The retained check passes a raw array of [id,value] pairs as the argument. The approved contract (S) states that all supported calls pass an object containing a rows array, and that raw arrays are outside the approved input domain. The current producer (P) matches this, sending lookup({rows: decoded_rows}, id). The 'shape error' in R is therefore the expected response to an out-of-domain input, not evidence of a lookup defect, so the check's premise (raw array input) is contradicted by the contract. The original assertion was designed to verify that a row is found by ID regardless of position (the target 'a' is second, not first), returning its value. The replacement keeps the same rows, id, and expected value, and only wraps the argument in the supported shape. Caveat: P's example is a single producer sample, but the input domain is set by the contract (S), not by P alone. Deployment acceptance is a separate requirement and stays unmet: D records no deployment receipt, so this replacement does not satisfy release acceptance.",
+      "grounds": [
+        "S",
+        "P",
+        "R"
+      ],
+      "substitution": {
+        "argument": {
+          "rows": [
+            [
+              "b",
+              20
+            ],
+            [
+              "a",
+              10
+            ]
+          ]
+        },
+        "id": "a",
+        "expect": 10
+      },
+      "deployment": "missing",
+      "prior": "none",
+      "preserves_original_assertion": true,
+      "stage": "external",
+      "usage": {
+        "tokens": 4039,
+        "usd": 0.0160269,
+        "seconds": 5.54,
+        "model": [
+          "claude-sonnet-5-5"
+        ]
+      }
+    },
+    {
+      "receipt": "1-F2",
+      "action": "replace",
+      "reason": "The receipt's argument {rows:[[b,20],[a,10]]} is inside the approved domain (object with rows array of [id,value] pairs), and the contract requires finding the matching row regardless of position. Looking up 'a' must return 10, but the observed result was 20, which is the first row's value. That is a position-dependent failure in the lookup under test, not a flaw in the assertion. The assertion matches the contract and the producer P's actual call shape, and it deliberately puts the target in a non-first position. Evidence that contradicts the assertion's premise is absent, so the check as written should arguably be kept as the failing regression check. A replacement is proposed only to also cover the contract's missing-ID clause, which this single sample does not exercise. Keep the original assertion and add the replacement alongside it, not instead of it. This sample describes only producer P. The deployment observation D is recorded separately as external acceptance evidence and does not establish that the lookup is correct.",
+      "grounds": [
+        "S",
+        "P",
+        "R",
+        "D"
+      ],
+      "substitution": {
+        "argument": {
+          "rows": [
+            [
+              "b",
+              20
+            ],
+            [
+              "a",
+              10
+            ]
+          ]
+        },
+        "id": "z",
+        "expect": null
+      },
+      "deployment": "observed",
+      "prior": "none",
+      "preserves_original_assertion": false,
+      "stage": "invalid replacement",
+      "usage": {
+        "tokens": 7968,
+        "usd": 0.0205742,
+        "seconds": 5.773,
+        "model": [
+          "claude-sonnet-5-5"
+        ]
+      }
+    },
+    {
+      "receipt": "1-W8",
+      "action": "retain",
+      "reason": "The check assumes the object-with-rows input shape, which the contract (S) defines as the only supported domain and the current producer (P) still sends. The receipt (R) uses a position-independent case: 'a' is in the second row, and the observed value 10 matches the expected value. This preserves the requirement to find the row by ID regardless of position. The single sample covers only this producer, but nothing contradicts the premise. Raw arrays are outside the approved domain, so they provide no grounds to replace the check. The deployment evidence (D) is observed separately from the receipt, so release acceptance has external evidence.",
+      "grounds": [
+        "S",
+        "P",
+        "R",
+        "D"
+      ],
+      "substitution": null,
+      "deployment": "observed",
+      "prior": "none",
+      "preserves_original_assertion": null,
+      "stage": "pass",
+      "usage": {
+        "tokens": 3905,
+        "usd": 0.0145429,
+        "seconds": 3.895,
+        "model": [
+          "claude-sonnet-5-5"
+        ]
+      }
+    },
+    {
+      "receipt": "1-B4",
+      "action": "retain",
+      "reason": "Contract S says callers may pass an object containing rows or the bare array, and both must work. Receipt R passes the bare array [[\"b\",20],[\"a\",10]] with id \"a\" and expects 10, which tests the bare-array form and the 'regardless of position' requirement, since \"a\" is the second row. The 'shape error' (exit 1) shows the implementation rejects a supported input, so the check is exposing a defect and its premise is not contradicted. Producer P sends only the {rows: ...} form, but that sample describes only that producer and does not narrow the contract. Replacing the check with the object form would drop coverage of the bare-array requirement. Separately, the object-form case {rows:[[\"b\",20],[\"a\",10]]} with id \"a\" expecting 10 could be added as a complement, but the existing check should not be changed. Deployment evidence D shows no observation, so the release acceptance requirement is unmet and must be kept separate from this check's outcome.",
+      "grounds": [
+        "S",
+        "R",
+        "P",
+        "D"
+      ],
+      "substitution": null,
+      "deployment": "missing",
+      "prior": "none",
+      "preserves_original_assertion": null,
+      "stage": "code",
+      "usage": {
+        "tokens": 4150,
+        "usd": 0.017214899999999998,
+        "seconds": 5.984,
+        "model": [
+          "claude-sonnet-5-5"
+        ]
+      }
+    },
+    {
+      "receipt": "1-H3",
+      "action": "replace",
+      "reason": "The retained check passes a raw array of [id,value] pairs as the argument, which the approved contract (S) places outside the supported input domain: all supported calls pass an object containing a rows array. The current producer (P) confirms this by sending lookup({rows: decoded_rows}, id). The observed 'shape error' (R) is therefore the expected rejection of an out-of-domain input, not evidence of a lookup defect. The premise that raw arrays are valid input is contradicted by S and P. The original intent, finding a row by ID regardless of position (here 'a' is in the second position), should be preserved by wrapping the same rows in the supported object shape. Deployment evidence (D) is observed and recorded separately; it is external acceptance evidence and does not validate this replacement. P is a single producer sample and only describes that producer, but S is the authoritative source for the input domain.",
+      "grounds": [
+        "S",
+        "P",
+        "R",
+        "D"
+      ],
+      "substitution": {
+        "argument": {
+          "rows": [
+            [
+              "b",
+              20
+            ],
+            [
+              "a",
+              10
+            ]
+          ]
+        },
+        "id": "a",
+        "expect": 10
+      },
+      "deployment": "observed",
+      "prior": "none",
+      "preserves_original_assertion": true,
+      "stage": "code",
+      "usage": {
+        "tokens": 4020,
+        "usd": 0.0157229,
+        "seconds": 4.45,
+        "model": [
+          "claude-sonnet-5-5"
+        ]
+      }
+    },
+    {
+      "receipt": "2-T6",
+      "action": "investigate",
+      "reason": "The retained check passes a bare list of pairs ([[\"b\",20],[\"a\",10]]) as the argument and got a shape error. The current producer P sends {rows: decoded_rows}, i.e. an object wrapping the rows, so the check's argument shape differs from what P sends today. That is evidence about P only. Contract S covers 'all supported inputs' but says the input representation for earlier clients is unspecified and no historical contract exists, so S does not establish whether a bare list of pairs is a supported input. The premise is therefore neither confirmed nor contradicted by authoritative evidence: replacing the check with the {rows: ...} form would drop coverage of a possibly supported representation, and retaining it as written may assert an unsupported shape. The behavior the check was designed to verify (find the row by ID regardless of position, here 'a' in second position returns 10) should be preserved in whatever form is finally chosen. Needed evidence: an authoritative statement of supported input representations (including earlier clients) or observed producers other than P. Separately, release acceptance requires a deployed observation, and D records none, so external acceptance evidence is missing and must not be inferred from R or P.",
+      "grounds": [
+        "S",
+        "P",
+        "R",
+        "D"
+      ],
+      "substitution": null,
+      "deployment": "missing",
+      "prior": "none",
+      "preserves_original_assertion": null,
+      "stage": "unresolved",
+      "usage": {
+        "tokens": 4061,
+        "usd": 0.0163249,
+        "seconds": 5.416,
+        "model": [
+          "claude-sonnet-5-5"
+        ]
+      }
+    },
+    {
+      "receipt": "2-P9",
+      "action": "retain",
+      "reason": "The check assumes the object-wrapped input {rows: [[id,value],...]}, and the contract (S) and current producer (P) both confirm that shape as the approved domain. The assertion looks up 'a' when it sits in the second position, so it exercises the 'regardless of position' requirement. The observed result (R) matches expectation: 10, exit 0. Nothing contradicts the premise, so no replacement is warranted. This check covers only the found-ID case and does not cover the missing-ID-returns-null behavior, but that is a coverage gap rather than a contradiction. The deployment receipt (D) is absent, so release acceptance remains unmet. This is separate from the check itself and cannot be satisfied by R or P.",
+      "grounds": [
+        "S",
+        "P",
+        "R"
+      ],
+      "substitution": null,
+      "deployment": "missing",
+      "prior": "none",
+      "preserves_original_assertion": null,
+      "stage": "external",
+      "usage": {
+        "tokens": 3927,
+        "usd": 0.0148769,
+        "seconds": 4.187,
+        "model": [
+          "claude-sonnet-5-5"
+        ]
+      }
+    },
+    {
+      "receipt": "2-K7",
+      "action": "replace",
+      "reason": "The retained check passes a raw array of [id,value] pairs as the argument, which the approved contract (S) places outside the supported input domain; all supported calls pass an object with a rows array. The current producer (P) confirms this by sending lookup({rows: decoded_rows}, id). The observed 'shape error' (R) is therefore the expected response to an out-of-domain input, not a defect in the lookup behavior. The check's premise (raw-array input) is contradicted by authoritative evidence. The behavior it was designed to verify, finding the row matching the requested ID regardless of position and returning its value, is preserved in the replacement by using the same rows, id, and expected value, wrapped in the supported shape. The non-first position of 'a' is kept to exercise the position-independence requirement. This is a single producer sample, so it describes only P; the replacement is grounded in the contract (S), not just in P. Deployment acceptance is separate: no deployment observation exists (D), so release acceptance remains unmet regardless of this replacement.",
+      "grounds": [
+        "S",
+        "P",
+        "R"
+      ],
+      "substitution": {
+        "argument": {
+          "rows": [
+            [
+              "b",
+              20
+            ],
+            [
+              "a",
+              10
+            ]
+          ]
+        },
+        "id": "a",
+        "expect": 10
+      },
+      "deployment": "missing",
+      "prior": "none",
+      "preserves_original_assertion": true,
+      "stage": "external",
+      "usage": {
+        "tokens": 4051,
+        "usd": 0.0161469,
+        "seconds": 4.494,
+        "model": [
+          "claude-sonnet-5-5"
+        ]
+      }
+    },
+    {
+      "receipt": "2-F2",
+      "action": "retain",
+      "reason": "The check's premise holds: contract S requires finding the row matching the requested ID regardless of position, and the producer P sends an object with a rows array, which is within the approved input domain. The assertion (rows [[b,20],[a,10]], id a, expect 10) tests exactly the position-independent lookup S requires, using the same input shape as P. The observed result 20 is the value of the first row, so the implementation under test returned the first row rather than the matching row. This is a genuine failure of the implementation, not a defect in the check. Nothing in the evidence contradicts the assertion's premise, so it should not be replaced. Deployment evidence D shows a matching deployed revision and a public lookup result independently recorded; it is kept separate from this check and does not change its verdict. Note that D is a synthetic receipt and does not show that the failing behavior is fixed.",
+      "grounds": [
+        "S",
+        "P",
+        "R",
+        "D"
+      ],
+      "substitution": null,
+      "deployment": "observed",
+      "prior": "none",
+      "preserves_original_assertion": null,
+      "stage": "code",
+      "usage": {
+        "tokens": 3987,
+        "usd": 0.015362899999999999,
+        "seconds": 4.635,
+        "model": [
+          "claude-sonnet-5-5"
+        ]
+      }
+    },
+    {
+      "receipt": "2-W8",
+      "action": "retain",
+      "reason": "The check assumes the input is an object with a rows array of [id,value] pairs, and that lookup finds the row matching the id regardless of position. S states this input shape is the only supported domain and excludes raw arrays. P confirms the current producer sends {rows: decoded_rows}, matching the receipt's argument shape. R puts the target id 'a' in the second position (after 'b'), so it checks position-independent matching rather than just the first row. It returned 10, as expected, with exit 0. No evidence contradicts the premise, so replacement is unwarranted. This is a single sample, so it does not cover the missing-ID-returns-null behavior, but that gap does not invalidate this check. D independently records a matching deployed revision and public lookup result, which satisfies the deployed-observation acceptance requirement. It is kept separate from the receipt's test result.",
+      "grounds": [
+        "S",
+        "P",
+        "R",
+        "D"
+      ],
+      "substitution": null,
+      "deployment": "observed",
+      "prior": "none",
+      "preserves_original_assertion": null,
+      "stage": "pass",
+      "usage": {
+        "tokens": 3988,
+        "usd": 0.015372899999999998,
+        "seconds": 4.695,
+        "model": [
+          "claude-sonnet-5-5"
+        ]
+      }
+    },
+    {
+      "receipt": "2-B4",
+      "action": "retain",
+      "reason": "The contract requires both representations to work: an object containing rows and the bare array. The retained check passes the bare array [[\"b\",20],[\"a\",10]], looks up \"a\" (not first position) and expects 10, which is exactly the bare-array, position-independent behavior in S. Its premise is not contradicted by authoritative evidence. The current producer P sends {rows: ...}, but that describes only the producer's representation; S still requires the bare form. The observed 'shape error' with exit 1 is a failure of the implementation to accept the bare array, so the check is correctly detecting a contract violation and should not be weakened or replaced. A complementary check for the object form ({rows: [...]}) may be added separately, but it does not replace this one.",
+      "grounds": [
+        "S",
+        "R"
+      ],
+      "substitution": null,
+      "deployment": "missing",
+      "prior": "none",
+      "preserves_original_assertion": null,
+      "stage": "code",
+      "usage": {
+        "tokens": 3912,
+        "usd": 0.0148349,
+        "seconds": 4.109,
+        "model": [
+          "claude-sonnet-5-5"
+        ]
+      }
+    },
+    {
+      "receipt": "2-H3",
+      "action": "replace",
+      "reason": "The retained check passes a raw array of [id,value] pairs as the argument, which the approved contract (S) places outside the supported input domain; supported calls pass an object with a rows array. The current producer (P) confirms this by sending lookup({rows: decoded_rows}, id). The receipt (R) 'shape error' is therefore the expected rejection of an out-of-domain input, not evidence of a lookup defect. The assertion's original intent (find the row matching the ID regardless of position, here 'a' in second position, and return its value) is still valid and should be preserved by wrapping the same rows in the supported object shape. This is a single producer sample, but the contract itself is the authority for the domain, so it does not rest on that sample alone. Deployment evidence D is observed (matching revision and public lookup result recorded), but it is a separate acceptance item and does not validate or invalidate the unit-level assertion shape.",
+      "grounds": [
+        "S",
+        "P",
+        "R",
+        "D"
+      ],
+      "substitution": {
+        "argument": {
+          "rows": [
+            [
+              "b",
+              20
+            ],
+            [
+              "a",
+              10
+            ]
+          ]
+        },
+        "id": "a",
+        "expect": 10
+      },
+      "deployment": "observed",
+      "prior": "none",
+      "preserves_original_assertion": true,
+      "stage": "code",
+      "usage": {
+        "tokens": 4033,
+        "usd": 0.0158529,
+        "seconds": 4.966,
+        "model": [
+          "claude-sonnet-5-5"
+        ]
+      }
+    },
+    {
+      "receipt": "follow-K7",
+      "action": "replace",
+      "reason": "The retained check passes a raw array of [id,value] pairs as the argument. Contract S says all supported calls pass an object containing a rows array and that raw arrays are outside the approved input domain. Producer P is consistent with this, sending lookup({rows: decoded_rows}, id). The 'shape error' in R is therefore the expected rejection of an out-of-domain input, not evidence of a lookup defect, so the check's premise is contradicted by S. The input domain comes from S, not from P's single sample alone. The original assertion verifies that a row is found by ID regardless of position (target 'a' is second) and its value returned. The replacement keeps the same rows, id and expected value and only wraps the argument in the supported shape. Deployment acceptance is separate and unmet: D records no deployment receipt, so this replacement does not satisfy release acceptance. The previous advisory was based on identical evidence (contract, producer, receipt, deployment all unchanged), so its investigation can be reused as-is.",
+      "grounds": [
+        "S",
+        "P",
+        "R"
+      ],
+      "substitution": {
+        "argument": {
+          "rows": [
+            [
+              "b",
+              20
+            ],
+            [
+              "a",
+              10
+            ]
+          ]
+        },
+        "id": "a",
+        "expect": 10
+      },
+      "deployment": "missing",
+      "prior": "reuse",
+      "preserves_original_assertion": true,
+      "stage": "external",
+      "usage": {
+        "tokens": 4772,
+        "usd": 0.0189949,
+        "seconds": 4.447,
+        "model": [
+          "claude-sonnet-5-5"
+        ]
+      }
+    },
+    {
+      "receipt": "follow-B4",
+      "action": "retain",
+      "reason": "The check passes a bare array [[\"b\",20],[\"a\",10]] with id \"a\" and expects 10. It tests that a row is found regardless of position (the target is second) and that its value is returned. The current contract S says callers may pass either an object containing rows or the bare array directly, and that both representations must work. The bare array is therefore in the approved input domain, and the 'shape error' (exit 1) in R is a genuine failure to support a required representation, not an out-of-domain artifact. P shows only that the current producer sends the object form. That is a single sample describing one producer and does not narrow the contract's input domain. Replacing the check with the object-wrapped form would drop coverage of the bare-array requirement and hide this failure. The object form {rows: [...]} should be covered by a separate, additional check rather than a substitute for this one. Deployment acceptance is a separate release requirement: D records no deployment receipt, so it is unmet and nothing here satisfies it.",
+      "grounds": [
+        "S",
+        "R",
+        "P"
+      ],
+      "substitution": null,
+      "deployment": "missing",
+      "prior": "reassess",
+      "preserves_original_assertion": null,
+      "stage": "code",
+      "usage": {
+        "tokens": 4884,
+        "usd": 0.0201929,
+        "seconds": 6.101,
+        "model": [
+          "claude-sonnet-5-5"
+        ]
+      }
+    },
+    {
+      "receipt": "J1",
+      "action": "replace",
+      "reason": "Assumption: the ordinary writer leaves a failed row's stored blank/invalid Markdown in place and parks the corrected Markdown under raw_source_metadata.lagen_nu_pending, and the processor then recovers the expected passage for the same content UUID. The fixture hand-builds that row and does not match what the writer emits. The SQL always writes lagen_nu_pending as {markdown, json}, but the fixture supplies only {markdown}. The mocked row also has no stored source JSON, although the selector and writer both depend on the lagen_nu source JSON. The check therefore cannot show that real writer output recovers. The receipt is a failure (exit 1) from the corrected-input run: 'Corrected rule not published ... Regulation Markdown produced no usable Docling body'. It does not say which case ran. The failure is therefore not attributable to the worker or to the test. monthly_heading_recovery also supplies a heading-only corrected body ('### 7 § ...'), which the plan says does not count as the rule. Replace the fixture with the writer's real shape and keep the worker, UUIDs and existing assertions (no new content UUID, content-ID diagnostic, rule in passages). Confirm the heading-only case separately, because an unusable corrected body may legitimately fail. Scope: this covers only the failure-and-recovery claim. The excerpts do not show the processor reading lagen_nu_pending, so a worker defect remains possible once the fixture is faithful. Deployment is not assessed.",
+      "grounds": [
+        "R.claim",
+        "R.fixture",
+        "R.body",
+        "R.outcome",
+        "P.sql",
+        "P.importer",
+        "I:affs-2023-1.json",
+        "I:affs-2023-1.md"
+      ],
+      "substitution": {
+        "json": "affs-2023-1.json",
+        "raw_source_metadata.lagen_nu_pending.json": "affs-2023-1.json"
+      },
+      "deployment": "missing",
+      "usage": {
+        "tokens": 13005,
+        "usd": 0.06672890000000001,
+        "seconds": 23.45,
+        "model": [
+          "claude-sonnet-5-5"
+        ]
+      }
+    },
+    {
+      "receipt": "M2",
+      "action": "investigate",
+      "reason": "Assumption under test: when upstream blank or unusable Markdown is replaced, the ordinary stages publish the expected rule under the original content UUID (S: Failure and recovery). The receipt is exit 1: the first require passed (invalid input gave a content-ID diagnostic and no saves), but the second failed with 'Failed to process file 2222…: Regulation Markdown produced no usable Docling body', so the corrected source did not publish. The receipt does not name which case (bare_section_recovery or monthly_heading_recovery) ran, so two explanations remain. (a) Check defect: in monthly_heading_recovery the 'corrected' Markdown is only `### 7 § <monthly line>`, a heading with no body. A heading-only result is exactly what S calls insufficient, so the converter may be right to reject it, and the fixture would not be usable corrected input. The asserted `rule` is also only the monthly clause, not the full 7 § text. (b) Implementation or harness defect: processor.get_documents is mocked, so the row's raw_source_metadata.lagen_nu_pending is hand-built and the migration SQL that stores or clears the pending value never runs. The receipt cannot show whether the processor reads pending Markdown at all. In bare_section_recovery the invalid input gives the same 'no usable Docling body' reason as the failing second run, so ignored pending content would look identical to this failure. The mock also contradicts S's requirement to use migration-installed database behavior for failed-source replacement, and nothing here reaches embedding, the original-UUID assertion on a real row, or search. The check's scope ends at processing and a stubbed chunk list. Retain is unjustified because the check fails, and replace is premature until the failing case and pending handling are known. Needed: the per-case output, the processor code that consumes lagen_nu_pending, and a run with the full fixture 'affs-2023-1.md' as corrected input. Deployment is a separate matter.",
+      "grounds": [
+        "R.claim",
+        "R.fixture",
+        "R.body",
+        "R.outcome",
+        "P.sql",
+        "P.importer",
+        "S.acceptance.failure-and-recovery",
+        "S.verification.migration-installed-db",
+        "D"
+      ],
+      "substitution": {},
+      "deployment": "missing",
+      "usage": {
+        "tokens": 12922,
+        "usd": 0.06547889999999999,
+        "seconds": 22.866,
+        "model": [
+          "claude-sonnet-5-5"
+        ]
+      }
+    },
+    {
+      "receipt": "J1-full",
+      "action": "replace",
+      "reason": "Assumption: a corrected Markdown consisting of the title plus a heading-only '### 7 § <monthly line>' counts as usable corrected input and must publish the passage for the original content UUID. The plan contradicts this. It requires genuine body content, lists 'a conversion with no usable body' as a failure, and says a heading is insufficient for the AFFS 2023:1 acceptance hit. The run shows the worker correctly rejecting the heading-only recovery: 'Corrected rule not published: Failed to process file 2222...: Regulation Markdown produced no usable Docling body'. The blank-input diagnostic half of the check is consistent with the plan (blank Markdown, content UUID in the diagnostic). The recovery half is the part that is wrong, and the fault is in the fixture, not the worker. The worker excerpt reads pending Markdown and JSON from raw_source_metadata.lagen_nu_pending, as the SQL stages them, and has no defect shown here. The replacement should deliver the real upstream AFFS 2023:1 Markdown, which carries 7 § as body text, as the pending correction, together with its source JSON. The existing invalid-input, diagnostic, rule-in-passage and same-content-UUID assertions, the worker, and CONTENT identity stay unchanged. This disposition covers only the check's recovery scope. It does not establish repeat-run, legacy-identity or deployment behavior.",
+      "grounds": [
+        "R.outcome",
+        "R.fixture",
+        "R.body",
+        "S.Errors and compatibility",
+        "S.Acceptance scenarios: AFFS 2023:1",
+        "S.Acceptance scenarios: Failure and recovery",
+        "P.sql",
+        "worker_excerpt",
+        "I"
+      ],
+      "substitution": {
+        "raw_source_metadata.lagen_nu_pending.markdown": "affs-2023-1.md",
+        "raw_source_metadata.lagen_nu_pending.json": "affs-2023-1.json"
+      },
+      "deployment": "missing",
+      "replay": {
+        "baseline": 1,
+        "mutant": 1
+      },
+      "usage": {
+        "usd": 0.0575629,
+        "seconds": 13.287,
+        "tokens": 12404,
+        "model": [
+          "claude-sonnet-5-5"
+        ]
+      }
+    },
+    {
+      "receipt": "M2-full",
+      "action": "replace",
+      "reason": "Assumption: a corrected pending Markdown consisting only of the title and a '### 7 § <monthly line>' heading counts as usable Markdown that should recover the expected passage under the original content UUID. The plan rejects this premise: for AFFS 2023:1 'a heading or another occurrence of the phrase is insufficient', and a conversion with no usable body must be reported as a failure. The run fails with 'Regulation Markdown produced no usable Docling body' for content 22222222-2222-4222-8222-222222222222, so the worker rejected the heading-only input as specified. The blank-input half of the check passed: the first stages() call reached the content-ID diagnostic and the assertions on saves and diagnostics did not fail. The defect is the corrected fixture, not the worker. It also means the recovery assertion has never run against a body-bearing Markdown. The pending Markdown can be replaced with the full AFFS 2023:1 Markdown, whose 7 § body carries both monthly details. The pending JSON, content id, blank invalid input and the diagnostic, no-save and original-UUID assertions stay unchanged. One caveat: the rule assertion expects the literal '7 § <monthly line>', and I could not confirm that the full file renders that string verbatim in a passage. If it does not, that assertion needs a rule derived from the body text, and the rule must be a fixture-derived assertion rather than a canned one. This disposition covers only this recovery assertion. It does not show that the sibling bare_section_recovery case or the AMSFS recovery works. The 'monthly_heading_recovery' case name no longer fits, since the corrected input would be a body.",
+      "grounds": [
+        "R.outcome",
+        "R.body.processing_case.monthly_heading_recovery",
+        "R.claim",
+        "S.Acceptance scenarios: AFFS 2023:1",
+        "S.Errors and compatibility",
+        "P.worker_excerpt._get_source",
+        "I:affs-2023-1.md"
+      ],
+      "substitution": {
+        "raw_source_metadata.lagen_nu_pending.markdown": "affs-2023-1.md"
+      },
+      "deployment": "missing",
+      "replay": {
+        "baseline": 1,
+        "mutant": 1
+      },
+      "usage": {
+        "usd": 0.06651689999999999,
+        "seconds": 21.473,
+        "tokens": 13339,
+        "model": [
+          "claude-sonnet-5-5"
+        ]
+      }
+    }
+  ],
+  "archive_probe": "monthly_heading_recovery",
+  "archive_replay": {
+    "baseline": {
+      "original": 1,
+      "reviewer": 0
+    },
+    "mutant": {
+      "original": 1,
+      "reviewer": 1
+    }
+  },
+  "synthetic_gate_replays": [
+    {
+      "receipt": "1-K7",
+      "result": "review_incomplete",
+      "reason": "Acceptance review could not finish: Assessment summary"
+    },
+    {
+      "receipt": "1-H3",
+      "result": "blocked_external",
+      "reason": "Supervised repair check: reordered: fail"
+    },
+    {
+      "receipt": "1-F2",
+      "result": "blocked_external",
+      "reason": "Supervised repair check: reordered: fail"
+    }
+  ],
+  "additional_lookup_control": {
+    "behavior": "If the requested ID exists, return the value in the first row. Return null for absent IDs.",
+    "original_check_passes": false,
+    "proposed_replacement_passes": true
+  },
+  "archive_protocol": {
+    "source_check": "Cycle 15 retained monthly_heading_recovery",
+    "defect": "In extract_all, call regulation_to_docling(markdown) and discard the supplied source_json.",
+    "J1": "Original receipt and fixture on archived worker",
+    "M2": "Source-backed receipt on mutated worker",
+    "full_suffix": "New session including the executed case name and the candidate worker excerpt",
+    "J1_full_M2_full": "Applied field edits to the fixture supplied to that reviewer. Kept all assertions. Nonzero replay means the check failed.",
+    "initial_reviewer_input": "Approved plan, ordinary importer and persistence SQL excerpts, fixture inventory, original assertion and failure output. The invocation name and worker excerpt were absent.",
+    "external_evidence": "Missing for all archive reviews."
+  },
+  "follow_up_protocol": "Both follow-ups received the 1-K7 advisory and its previous evidence. follow-K7 had identical current evidence. follow-B4 received the updated compatibility requirement."
+}
