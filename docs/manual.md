@@ -2237,6 +2237,9 @@ correction. Both calls appear in the generation usage record.
 New reviews use the saved profile. For an existing stopped fix, select its
 batch, choose **Y → Apply to stopped review**, inspect the preview, then resume
 with `r`. Merely generating or editing a recipe does not update that batch.
+If an issue implementation reported an external blocker, applying the changed
+profile keeps the issue in implementation. On resume, the snapshot checker
+collects fresh evidence for the current tree under the new profile.
 
 The terminal equivalents are `pr-review environment show|generate|save|apply`.
 Use `--session PATH --batch ID` for an Owner batch or `--session PATH` for a PR
@@ -2286,6 +2289,14 @@ for that stage. A failed download marks that project unavailable. Older custom r
 retain their explicit checks. To migrate a locked uv recipe replace its
 `setup`, `environment`, `prefix`, and redundant import checks with `uv_sync`.
 A failed project leaves independent projects available within the shared budget.
+
+Use `uv_sync.extras_if_declared` to follow features across revisions. For example,
+`"extras_if_declared": {"images": [["image-tool", "prepare"]]}` installs the
+`images` extra only when the reviewed project's `[project.optional-dependencies]`
+declares it. Its readiness commands run after unconditional readiness, in sorted
+extra-name order. Use an empty array for installation alone. Ordinary `extras`
+remain required. Setup and readiness failures still fail the project. Controllers
+using Python 3.9 or 3.10 need the `tomli` package for conditional extras.
 
 Reviewers run `pr-review-check quality pytest tests/test_source_collection.py`
 in the prepared checkout. If the controller has `podman` but no `docker` on its

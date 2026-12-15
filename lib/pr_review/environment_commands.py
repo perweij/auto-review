@@ -56,6 +56,8 @@ placeholders in command arguments. Environment keys must be uppercase shell iden
 controller and credential variables (including PATH, HOME, TMPDIR, PYTHONPATH and all XDG_* variables).
 For independent locked uv projects use directory and uv_sync instead of setup, prefix and environment.
 uv_sync is an object: groups may be "all" or a list of group names, extras a list of extra names.
+For features that should follow their presence in the reviewed revision, uv_sync.extras_if_declared
+maps an extra name to its readiness argv arrays (or [] for install only). Keep mandatory extras in extras.
 Read the CI workflows and test setup docs. Match the extras and groups used for verification,
 including optional imports whose absence silently skips replay or integration tests.
 If CI prepares pinned public data files after syncing dependencies, include the documented fetch
@@ -158,7 +160,13 @@ def apply(session, profile, request):
         if owner:
             if record.get('status') not in ('paused','interrupted','needs_attention') or record.get('commit_progress') or record.get('commit_execution'):
                 raise ApiError('invalid_request', 'Apply to a stopped batch before commits begin.')
-            if record.get('execution_kind') == 'issue_harness':
+            issue = record.get('execution_kind') == 'issue_harness'
+            blocked_implementation = (issue and record.get('harness_phase') == 'implement'
+                                      and record.get('harness_candidate', {}).get('status') == 'blocked_external')
+            if blocked_implementation:
+                from .issue_harness import require_supported
+                require_supported(record)
+            elif issue:
                 from .issue_settings import validate_rerun
                 validate_rerun(record, record['settings'], ['synthesis'])
             if request.get('preview'):
@@ -176,7 +184,12 @@ def apply(session, profile, request):
                     record.pop('recovery_stop', None)
             record['environment_profile'] = profile
             record['environment_applied_at_remote'] = record['remote_head']
-            if record.get('execution_kind') == 'issue_harness':
+            if blocked_implementation:
+                # Retry checks under the new profile without advancing an unfinished
+                # implementation into acceptance review.
+                record.setdefault('review_reruns', {})['synthesis'] = uuid.uuid4().hex
+                session.save(state)
+            elif issue:
                 from .issue_settings import request_rerun
                 request_rerun(session, state, record, ['synthesis'], uuid.uuid4().hex)
             else:

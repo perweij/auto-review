@@ -167,6 +167,43 @@ class VerificationEnvironmentTest(unittest.TestCase):
         self.assertEqual(self.checkout, root_env.parent)
         self.assertEqual(quality_env.name, root_env.name)
 
+    @unittest.skipUnless(shutil.which('uv'), 'requires uv')
+    def test_conditional_extra_follows_manifest_and_preserves_required_checks(self):
+        optional = {'image_tools': [['python', '-c', 'from pathlib import Path; Path("ready").touch()']]}
+        self.spec = self.profile['projects']['quality'] = dict(directory='tools/quality',
+                uv_sync=dict(groups=['dev'], extras_if_declared=optional))
+        original = json.dumps(self.profile)
+        manifest = self.quality / 'pyproject.toml'
+        base = '[project]\nname="quality"\nversion="1"\nrequires-python=">=3.9"\n[dependency-groups]\ndev=[]\n'
+        for i, declared in enumerate((False, True)):
+            manifest.write_text(base + ('[project.optional-dependencies]\nImage-Tools=[]\n' if declared else ''))
+            subprocess.run(['uv', 'lock', '--offline', '--python', sys.executable], cwd=self.quality, check=True)
+            private = self.root / str(i)
+            private.mkdir()
+            env = dict(self.env)
+            report = environment.prepare(environment.validate(self.profile), self.project, self.checkout,
+                                         private, private / 'logs', env)
+            self.assertEqual('ready', report['projects']['quality']['status'], report)
+            self.assertEqual('declared' if declared else 'not declared',
+                             report['projects']['quality']['conditional_extras']['image_tools'])
+            self.assertEqual(declared, (self.quality / 'ready').exists())
+            subprocess.run(['pr-review-check', 'quality', 'python', '-V'], env=env, check=True)
+            self.assertEqual(original, json.dumps(self.profile))
+        optional['image_tools'] = [['python', '-c', 'raise SystemExit(7)']]
+        self.assertEqual(7, self.prepare()['projects']['quality']['exit_status'])
+
+    def test_conditional_extra_rejects_bad_profile_and_invalid_manifest(self):
+        for options in (dict(extras=['a-b'], extras_if_declared={'A_B': []}),
+                        dict(extras_if_declared={'sample': ['bad command']}),
+                        dict(extras_if_declared={'sample': [['echo', '{unknown}']]})):
+            self.profile['projects']['quality'] = dict(directory='tools/quality', uv_sync=options)
+            with self.assertRaises(ApiError):
+                environment.validate(self.profile)
+        self.profile['projects']['quality']['uv_sync'] = dict(extras_if_declared={'sample': []})
+        (self.quality / 'pyproject.toml').write_text('[invalid')
+        (self.quality / 'uv.lock').touch()
+        self.assertEqual('failed', self.prepare()['projects']['quality']['status'])
+
     def test_uv_install_flags_and_invalid_recipes(self):
         spec = {'directory': '.', 'uv_sync': {'groups': 'all', 'extras': ['search-sync']}}
         self.assertEqual(environment.uv_project(spec)['setup'],
@@ -280,6 +317,27 @@ echo '{"assessment":"accepted"}' > "$1"
         self.assertEqual(updated['tasks'], self.batch['tasks'])
         self.assertEqual(updated['environment_profile'], profile)
         self.assertFalse(dispatch(dict(request, command='environment-apply'))['changed'])
+
+    def test_apply_profile_to_externally_blocked_issue_keeps_repair_phase(self):
+        from pr_review.environment_commands import dispatch
+        self.batch.update(status='paused', execution_kind='issue_harness', review_engine=1,
+                          harness_phase='implement', harness_candidate={'status': 'blocked_external'},
+                          tasks=[], review_reruns={'synthesis': 'old'})
+        self.session.save(self.state)
+        request = {'session': str(self.session.path), 'batch': self.batch['id']}
+        profile = {'version': 1, 'projects': {'root': {'directory': '.'}}}
+        dispatch(dict(request, command='environment-save', profile=profile))
+        before = self.session.load()
+        dispatch(dict(request, command='environment-apply', preview=True))
+        self.assertEqual(self.session.load(), before)
+        dispatch(dict(request, command='environment-apply'))
+        updated = self.session.load()['batches'][-1]
+        self.assertEqual(updated['environment_profile'], profile)
+        for field in ('checkpoint', 'harness_phase', 'harness_candidate', 'status'):
+            self.assertEqual(updated[field], self.batch[field])
+        self.assertNotEqual(updated['review_reruns']['synthesis'], 'old')
+        self.assertFalse(dispatch(dict(request, command='environment-apply'))['changed'])
+        self.assertEqual(self.session.load()['batches'][-1], updated)
 
     def test_generation_through_cli_and_preview_through_api(self):
         # Exercise the same installed entry points as Emacs, with a scripted Codex.

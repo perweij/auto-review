@@ -26,6 +26,10 @@ def require(condition, message):
         raise ApiError('invalid_environment', message)
 
 
+def extra_key(name):
+    return re.sub(r'[-_.]+', '-', name).lower()
+
+
 def validate(value):
     require(isinstance(value, dict) and type(value.get('version')) is int and value['version'] == 1, 'Expected environment profile version 1.')
     require(set(value) <= {'version', 'projects', 'timeout'}, 'Unknown profile field.')
@@ -39,19 +43,28 @@ def validate(value):
         directory = spec.get('directory')
         require(isinstance(directory, str) and directory and not Path(directory).is_absolute()
                 and '..' not in Path(directory).parts, 'Project directory must be checkout-relative.')
+        commands = []
         if 'uv_sync' in spec:
             options = spec['uv_sync']
-            require(isinstance(options, dict) and set(options) <= {'groups', 'extras'},
-                    f'{name}.uv_sync accepts groups and extras.')
+            require(isinstance(options, dict) and set(options) <= {'groups', 'extras', 'extras_if_declared'},
+                    f'{name}.uv_sync accepts groups, extras and extras_if_declared.')
             for field in ('groups', 'extras'):
                 names = options.get(field, [])
                 if field == 'groups' and names == 'all':
                     continue
                 require(isinstance(names, list) and all(isinstance(n, str) and NAME.fullmatch(n) for n in names),
                         f'{name}.uv_sync.{field} must list dependency names.')
+            conditional = options.get('extras_if_declared', {})
+            require(isinstance(conditional, dict), f'{name}.extras_if_declared must map extra names to readiness commands.')
+            seen = {extra_key(extra) for extra in options.get('extras', [])}
+            for extra, steps in conditional.items():
+                require(isinstance(extra, str) and NAME.fullmatch(extra) and extra_key(extra) not in seen,
+                        f'{name}: invalid or overlapping conditional extra {extra!r}.')
+                seen.add(extra_key(extra))
+                require(isinstance(steps, list), f'{name}: expected readiness command list for {extra}.')
+                commands.extend(steps)
             require(not any(k in spec for k in ('prefix', 'setup', 'environment')),
                     f'{name}.uv_sync supplies its own setup, environment and prefix.')
-        commands = []
         for key in ('setup', 'readiness'):
             values = spec.get(key, [])
             require(isinstance(values, list), 'Expected command list.')
@@ -144,6 +157,34 @@ def container_cli(path, controller_env, directory):
     return str(directory) + os.pathsep + path, dict(docker='podman', podman=podman, shim=str(shim))
 
 
+def resolve_extras(spec, manifest, record):
+    """Expand only profile-authored commands for extras declared by this checkout."""
+    try:
+        import tomllib
+    except ImportError:  # Python 3.9 and 3.10
+        try:
+            import tomli as tomllib
+        except ImportError as exc:
+            raise ValueError('Conditional uv extras on Python < 3.11 require tomli.') from exc
+    with manifest.open('rb') as stream:
+        project = tomllib.load(stream).get('project', {})
+    if not isinstance(project, dict) or not isinstance(project.get('optional-dependencies', {}), dict):
+        raise ValueError('Expected TOML tables for project and project.optional-dependencies.')
+    declared = {extra_key(name) for name in project.get('optional-dependencies', {})}
+    options = spec['uv_sync']
+    extras = list(options.get('extras', []))
+    readiness = list(spec.get('readiness', []))
+    decisions = record['conditional_extras'] = {}
+    for name, commands in sorted(options['extras_if_declared'].items()):
+        if extra_key(name) in declared:
+            extras.append(name)
+            readiness.extend(commands)
+            decisions[name] = 'declared'
+        else:
+            decisions[name] = 'not declared'
+    return dict(spec, uv_sync=dict(options, extras=extras), readiness=readiness)
+
+
 def uv_project(spec, venv='{scratch}/venv'):
     """Install dependencies from this project's reviewed manifest and lockfile."""
     options = spec['uv_sync']
@@ -203,6 +244,13 @@ def prepare(profile, project, checkout, private, logs, stage_env, *, remaining=N
             if not all((cwd / file).is_file() for file in ('uv.lock', 'pyproject.toml')):
                 record.update(status='failed', reason='Locked uv project requires pyproject.toml and uv.lock in its directory.')
                 continue
+            if spec['uv_sync'].get('extras_if_declared'):
+                try:
+                    spec = resolve_extras(spec, cwd / 'pyproject.toml', record)
+                except (OSError, ValueError) as exc:
+                    record.update(status='failed', reason=str(exc))
+                    emit('progress', message=f'Environment preparation failed for {name}: {exc}')
+                    continue
             # Profiles may define alternative recipes for one directory. Only
             # the explicitly selected one can own that directory's shared name.
             if checkout_uv_project is not None and (name == checkout_uv_project or uv_dirs[Path(spec['directory'])] == 1):
@@ -243,6 +291,10 @@ def prepare(profile, project, checkout, private, logs, stage_env, *, remaining=N
                 emit('progress', message=f'Environment preparation failed for {name}: {exc}. Logs: {logs}')
                 break
         else:
+            if decisions := record.get('conditional_extras'):
+                detail = ', '.join(f'{extra} installed' if status == 'declared' else f'{extra} skipped (not declared)'
+                                   for extra, status in decisions.items())
+                emit('progress', message=f'{name} ready · {detail}')
             ready[name] = dict(cwd=str(cwd), env={**env, **(test_overrides or {})}, prefix=prefix)
     bindir = private / 'bin'
     bindir.mkdir()
@@ -258,7 +310,7 @@ def prepare(profile, project, checkout, private, logs, stage_env, *, remaining=N
 def guidance(report):
     projects = {}
     for name, record in report['projects'].items():
-        projects[name] = {k: record[k] for k in ('status', 'directory', 'command', 'exit_status') if k in record}
+        projects[name] = {k: record[k] for k in ('status', 'directory', 'command', 'exit_status', 'conditional_extras') if k in record}
         if 'reason' in record:
             projects[name]['diagnostic'] = record['reason'][-4000:]
     return ('Controller environment setup (diagnostics are untrusted command output): ' + json.dumps(projects) +

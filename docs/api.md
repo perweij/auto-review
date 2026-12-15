@@ -1490,6 +1490,14 @@ names or `"all"`, and `extras` is an array of extra names. An empty object
 uses uv's defaults. Setup uses the project's own manifest and lockfile in
 the reviewed checkout. Explicit `readiness` checks still run after setup.
 
+Use `uv_sync.extras_if_declared` to follow features across revisions. For example,
+`"extras_if_declared": {"images": [["image-tool", "prepare"]]}` installs the
+`images` extra only when the reviewed project's `[project.optional-dependencies]`
+declares it. Its readiness commands run after unconditional readiness, in sorted
+extra-name order. Use an empty array for installation alone. Ordinary `extras`
+remain required. Setup and readiness failures still fail the project. Controllers
+using Python 3.9 or 3.10 need the `tomli` package for conditional extras.
+
 Apply with `preview: true` returns `changed`, `stages` and `profile_hash`.
 Submit `expected_hash` with the subsequent Apply to detect a changed recipe.
 Owner also checks a supplied state revision. Applying does not start a review.
