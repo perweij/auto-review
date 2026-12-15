@@ -638,7 +638,9 @@ class OwnerTest(unittest.TestCase):
         with patch("pr_review.owner_providers.preflight", side_effect=ApiError("unsupported_model", "Unsupported")):
             with self.assertRaises(ApiError):
                 self.fix()
-        batch = self.request("owner-read")["batches"][-1]
+        view = self.request("owner-read")
+        self.assertFalse(view.get("uses_default_codex"))
+        batch = view["batches"][-1]
         self.assertEqual(batch["attempts"], [])
         self.assertEqual(batch["tasks"], [])
         settings = copy.deepcopy(self.view["settings"])
@@ -1057,10 +1059,25 @@ class OwnerTest(unittest.TestCase):
         request = {"protocol": 1, "command": "owner-open", "cwd": str(self.repo), "pr": 8,
                    "defaults": {"processing_provider": "codex", "codex_model": "chosen", "codex_effort": "low"}}
         view = dispatch(request)
+        self.assertFalse(view["uses_default_codex"])
         self.assertEqual(view["settings"]["fix"], {"provider": "codex", "model": "chosen", "effort": "low"})
         self.assertEqual(view["settings"]["fix"], view["settings"]["review"])
         request["defaults"]["codex_model"] = "different"
         self.assertEqual(dispatch(request)["settings"]["fix"]["model"], "chosen")
+
+    def test_owner_catalog_defaults_end_on_save_and_exclude_explicit_choices(self):
+        view = self.request("owner-read")
+        self.assertTrue(view["uses_default_codex"])
+        self.assertEqual(view["settings"]["fix"]["model"], view["model_defaults"]["codex"])
+        self.request("owner-mutate", operation="settings", settings=view["settings"])
+        self.assertFalse(self.request("owner-read").get("uses_default_codex"))
+        cases = [({"codex_model": None}, True),
+                 ({"codex_model": view["model_defaults"]["codex"]}, False),
+                 ({"processing": view["settings"]["fix"]}, False)]
+        for pr, (defaults, automatic) in enumerate(cases, 8):
+            opened = dispatch({"protocol": 1, "command": "owner-open", "cwd": str(self.repo),
+                               "pr": pr, "defaults": defaults})
+            self.assertEqual(automatic, opened["uses_default_codex"])
 
     def test_owner_defaults_use_independent_processing_choice(self):
         from pr_review.owner_state import default_settings

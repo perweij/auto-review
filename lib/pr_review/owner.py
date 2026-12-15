@@ -119,6 +119,7 @@ def mutate(session, state, request):
                 raise ApiError("settings_changed", "Fixer continuity changed while editing.")
             state["reuse_fixer"] = request["reuse_fixer"]
         state["settings"] = validate_settings(request.get("settings"))
+        state.pop("uses_default_codex", None)
     elif action in ("acknowledge", "defer", "restore", "handled"):
         for item in session.items(state, request.get("items")):
             if action == "acknowledge":

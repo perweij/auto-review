@@ -45,10 +45,18 @@
       (setf (alist-get 'final_review magit-auto-review-owner-settings--draft)
             (magit-auto-review-owner-settings--final))))
   (let* ((target (magit-auto-review-owner-settings--target field))
-         (role (car target)) (property (cdr target)))
+         (role (car target)) (property (cdr target))
+         (model-field (intern (concat (car (split-string (symbol-name field) "_")) "_model"))))
+    (when (eq property 'model)
+      (setq magit-auto-review--setup-auto-models (delq field magit-auto-review--setup-auto-models)))
     (when (and (eq property 'provider) (not (equal value (alist-get 'provider role))))
-      (let ((defaults (magit-auto-review--default-settings)))
-        (setf (alist-get 'model role) (alist-get (intern (concat value "_model")) defaults)
+      (let* ((defaults (magit-auto-review--default-settings))
+             (custom (alist-get (intern (concat value "_model")) defaults)))
+        (setq magit-auto-review--setup-auto-models (delq model-field magit-auto-review--setup-auto-models))
+        (when (and (equal value "codex") (not custom))
+          (push model-field magit-auto-review--setup-auto-models))
+        (setf (alist-get 'model role)
+              (or custom (alist-get (intern value) (alist-get 'model_defaults magit-auto-review-owner--view)))
               (alist-get 'effort role) (alist-get (intern (concat value "_effort")) defaults))))
     (setf (alist-get property role) value))
   (when (string-suffix-p "_provider" (symbol-name field))
@@ -91,9 +99,17 @@
   (interactive)
   (unless magit-auto-review-owner-settings--batch
     (user-error "Select a batch in Owner before opening settings"))
-  (setq magit-auto-review-owner-settings--draft
+  (setq magit-auto-review--setup-auto-models nil
+        magit-auto-review-owner-settings--draft
         (copy-tree (alist-get 'settings magit-auto-review-owner-settings--batch) t))
   (magit-auto-review-refresh-choices))
+
+(defun magit-auto-review-owner-settings-upgrade ()
+  "Upgrade Codex models in this draft, keeping each family and effort."
+  (interactive)
+  (unless (eq (alist-get 'codex magit-auto-review--setup-status) 'ready)
+    (user-error "Refresh Codex choices first"))
+  (mapc #'magit-auto-review--upgrade-codex-model (magit-auto-review-owner-settings--roles)))
 
 (defun magit-auto-review-owner-settings-save ()
   "Validate and atomically save the draft; keep it on failure."
@@ -108,6 +124,8 @@
                        model (member (alist-get 'effort role) (alist-get 'efforts model)))
             (user-error "Refresh choices and select a supported model and effort for every role")))))
     (when (or choices-changed
+              (and (magit-auto-review--true-p (alist-get 'uses_default_codex magit-auto-review-owner--view))
+                   (eq (alist-get 'codex magit-auto-review--setup-status) 'ready))
               (not (eq magit-auto-review-owner-settings--reuse magit-auto-review-owner-settings--saved-reuse)))
       (magit-auto-review-owner--mutate
        "settings"
@@ -193,6 +211,9 @@
           magit-auto-review-owner-settings--reuse magit-auto-review-owner-settings--saved-reuse
           magit-auto-review-owner-settings--baseline (copy-tree (alist-get 'settings magit-auto-review-owner--view) t)
           magit-auto-review-owner-settings--draft (copy-tree magit-auto-review-owner-settings--baseline t)
+          magit-auto-review--setup-auto-models
+          (when (magit-auto-review--true-p (alist-get 'uses_default_codex magit-auto-review-owner--view))
+            (list 'fix_model 'review_model 'first_model 'second_model 'synthesis_model))
           magit-auto-review-owner-settings--batch
           (let* ((selected (cl-find selected-id (alist-get 'batches magit-auto-review-owner--view)
                                     :key (lambda (batch) (alist-get 'id batch)) :test #'equal))
@@ -241,6 +262,7 @@
     (lambda () (interactive) (magit-auto-review--choice-open 'tests_policy)) :transient t)
    ("b" "Revert to saved batch settings" magit-auto-review-owner-settings-copy-batch :transient t)
    ("g" "Refresh model choices" magit-auto-review-refresh-choices :transient t)
+   ("U" "Upgrade Codex versions in draft" magit-auto-review-owner-settings-upgrade :transient t)
    ("S" "Save" magit-auto-review-owner-settings-save :transient t)
    ("q" "Cancel" transient-quit-one)])
 (provide 'magit-auto-review-owner-settings)

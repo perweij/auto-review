@@ -1514,6 +1514,52 @@
    (should (equal "codex" (alist-get 'provider (car (append (alist-get 'reviewer_slots (magit-auto-review-owner-settings--final)) nil)))))
    (should (equal "claude" (alist-get 'provider (cadr (append (alist-get 'reviewer_slots (magit-auto-review-owner-settings--final)) nil)))))))
 
+(ert-deftest owner/settings-upgrade-only-unpinned-models-on-fresh-metadata ()
+  (owner-test-buffer
+   (let* ((view magit-auto-review-owner--view)
+          (settings (alist-get 'settings view))
+          (magit-auto-review-codex-model nil)
+          (magit-auto-review--catalog-cache (make-hash-table :test #'equal))
+          (catalog '((models . (((value . "gpt-6.1-sol") (efforts . ("high" "low")))
+                                ((value . "gpt-6.10-sol") (efforts . ("high")))
+                                ((value . "gpt-6.2-sol") (efforts . ("low" "high")))
+                                ((value . "gpt-7-sol") (efforts . ("medium")))
+                                ((value . "gpt-8-sol-preview") (efforts . ("high")))
+                                ((value . "gpt-9-astra") (efforts . ("low" "high")))))))
+          ready)
+     (setf (alist-get 'batches view) nil
+           (alist-get 'uses_default_codex view) t
+           (alist-get 'model_defaults view) '((codex . "gpt-6.1-sol"))
+           (alist-get 'model (alist-get 'review settings)) "gpt-6.1-sol"
+           (alist-get 'final_review settings) (owner-test-final-review)
+           (alist-get 'settings view) settings)
+     (cl-letf (((symbol-function 'transient-setup) #'ignore)
+               ((symbol-function 'magit-auto-review--call) (lambda (_) (copy-tree view t)))
+               ((symbol-function 'magit-auto-review--async)
+                (lambda (request _event success _failure)
+                  (when (equal (alist-get 'provider request) "codex") (setq ready success)) nil)))
+       (unwind-protect
+           (progn
+             (magit-auto-review-owner-settings-open)
+             (magit-auto-review-owner-settings--set 'review_model "gpt-6.1-sol")
+             (funcall ready catalog)
+             (should (equal "gpt-6.1-sol" (magit-auto-review--field-value 'review_model)))
+             (should (equal "gpt-6.2-sol" (magit-auto-review--field-value 'second_model)))
+             (should (equal "gpt-7-sol" (magit-auto-review--field-value 'synthesis_model)))
+             (should (equal "opus" (magit-auto-review--field-value 'first_model)))
+             (magit-auto-review-owner-settings--set 'fix_provider "codex")
+             (funcall ready catalog)
+             (should (equal "gpt-6.10-sol" (magit-auto-review--field-value 'fix_model)))
+             (should (equal settings magit-auto-review-owner-settings--baseline))
+             (setq view (assq-delete-all 'uses_default_codex view))
+             (magit-auto-review-owner-settings-open)
+             (funcall ready catalog)
+             (should (equal settings magit-auto-review-owner-settings--draft))
+             (magit-auto-review-owner-settings-upgrade)
+             (should (equal "gpt-6.10-sol" (magit-auto-review--field-value 'review_model)))
+             (should (equal settings magit-auto-review-owner-settings--baseline)))
+         (magit-auto-review--setup-exited))))))
+
 (ert-deftest owner/settings-metadata-late-response-cannot-resurrect-dismissed-draft ()
   (owner-test-buffer
    (let (callbacks)

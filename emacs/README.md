@@ -295,6 +295,19 @@ with `p`, `m`, or `e` for provider, model, or effort. `x` adds/removes reviewer 
 `S` saves all edits together; `q` or dismissal discards them. No configuration
 action starts inference. Metadata failures and unsupported values remain visible.
 
+In a new Owner session, `R` updates inherited Codex defaults in the draft once
+fresh metadata arrives. Each role gets the newest listed version in its own
+family that supports its effort. For example, Sol 6.1 can advance to Sol 6.2
+even when Astra 6.3 is available. A manual model selection survives refresh.
+Press `S` to use the displayed choices for fixes. Opening the menu alone leaves
+the Owner header and saved settings unchanged.
+
+Explicit model customizations, review handoffs, saved settings, sessions with
+batches and sessions created before this feature keep their models. To upgrade
+all Codex roles in an existing draft, press `U` after discovery, inspect the
+choices and press `S` to save or `q` to discard. This keeps the current effort
+and never downgrades a version.
+
 A legacy session keeps its implicit final review when only implementation or
 task checks are edited. Editing a final-review control makes those settings
 explicit. Synthesis never automatically follows changes to explicit reviewers.
@@ -502,22 +515,23 @@ and `magit-auto-review-suggested-changes` (default nil). The processing-provider
 customization defaults to nil (automatic): it follows a fresh sole reviewer or
 uses Codex for a pair. Set it to `"claude"` or `"codex"` to select a provider
 explicitly; saved and pending processing choices remain independent of reviewer changes.
-New reviews use Opus + GPT-6.1 Sol at high effort, with Codex/Sol processing.
-The model customizations default to nil, inheriting the backend models. Explicit
-customizations and saved session settings take precedence. Menu changes do not
-alter these defaults.
+New reviews use Opus + Sol at high effort, with Codex/Sol processing.
+The model customizations default to nil. Once fresh choices arrive, setup
+advances the backend's Codex default to the newest compatible version in the
+same family, just as in Owner settings. Explicit customizations and saved session
+settings take precedence. Menu changes do not alter these defaults.
 
 In setup, `c`, `m`, and `e` select the first reviewer's provider, model, and
 effort. `x` adds or removes the second reviewer; `C`, `M`, and `E` configure its
 independent choices. `p`, `o`, and `O` configure the processing role. Both
 reviewer slots may use the same provider.
 
-In reviewer setup, `b` applies the Economical preset: Haiku + GPT-6.1 Terra at
-high effort with Terra processing. `B` applies the Expensive preset: Fable +
-GPT-6 Astra at high effort with Astra processing. Saved role choices take precedence over these presets; fresh setup defaults use
-the preset values. Either action refreshes model choices. It does not
-launch work or save changes until you run; individual settings remain editable,
-and testing/suggestion options are preserved. `s` toggles suggested changes.
+In reviewer setup, `b` selects Haiku + Terra at high effort with Terra processing
+for the Economical preset. `B` selects Fable + Astra at high effort with Astra
+processing for the Expensive preset. Both presets follow compatible Codex
+versions. Saved role choices take precedence. Either action refreshes model
+choices and preserves testing and suggestion options. You can edit each role
+before running. `s` toggles suggested changes.
 `r` runs analysis for inspection;
 `P` explicitly runs and publishes automatically as COMMENT, leaving uncertain findings, revisits and resolved/outdated replies
 unstaged while eligible peers publish. Other publication blockers stop the batch.

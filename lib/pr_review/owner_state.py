@@ -6,7 +6,7 @@ from pathlib import Path
 from . import owner_depth
 from .common import ApiError, digest, git, locked, now, read_json, require_text, state_root
 from .repository import Repository, normalize_remote
-from .settings import (derive_final_review, final_review_from, resolve as resolve_reviewer_settings,
+from .settings import (DEFAULTS, derive_final_review, final_review_from, resolve as resolve_reviewer_settings,
                        validate_final_review)
 from .storage import write_json
 
@@ -142,11 +142,16 @@ def open_session(request):
     path = root() / digest([str(repo.common), repo.project.storage_key])[:32] / f"pr-{repo.pr}"
     with locked(path / ".state.lock"):
         if not (path / "session.json").exists():
+            settings = default_settings(request)
+            defaults = request.get("defaults") or {}
             write_json(path / "session.json", {
                 "kind": "owner", "format_version": 1, "sequence": 0, "created_at": now(),
                 "repository": repo.identity, "forge_project": repo.project.saved(), "pr": repo.pr, "url": repo.url,
                 "cwd": str(repo.cwd), "git_common_dir": str(repo.common),
-                "settings": default_settings(request), "checked_at": None, "viewer": None,
+                "settings": settings, "checked_at": None, "viewer": None,
+                # An explicit choice can equal the built-in model, even on a review handoff.
+                "uses_default_codex": not any(defaults.get(k) is not None
+                                              for k in ("codex_model", "processing", "reviewer_slots")),
                 "feedback": [], "batches": [], "replies": [], "actions": [], "worktree": None})
     return OwnerSession({"session": str(path)}).view()
 
@@ -396,6 +401,8 @@ class OwnerSession:
             current = self.load()
             if current["sequence"] != state["sequence"]:
                 raise ApiError("stale_revision", "Owner state changed; saved work was retained.")
+            if state["batches"] or state["settings"] != current["settings"]:
+                state.pop("uses_default_codex", None)
             state["sequence"] += 1
             state["updated_at"] = now()
             write_json(self.file, state)
@@ -403,6 +410,7 @@ class OwnerSession:
 
     def view(self, state=None):
         result = copy.deepcopy(state or self.load())
+        result["model_defaults"] = {p: DEFAULTS[p + "_model"] for p in ("codex", "claude")}
         from .forge import capabilities
         result['forge_project'] = self.repo.project.saved()
         result['capabilities'] = capabilities(self.repo.project.forge, 'owner')

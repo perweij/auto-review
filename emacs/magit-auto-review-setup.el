@@ -37,6 +37,8 @@ When nil, a sole reviewer is used, or Codex for a pair."
 (defvar-local magit-auto-review--setup-provisional-processing nil)
 (defvar-local magit-auto-review--setup-saved nil)
 (defvar-local magit-auto-review--setup-roles-edited nil)
+(defvar-local magit-auto-review--setup-auto-models nil
+  "Draft model fields still following the catalog for their model family.")
 (defvar magit-auto-review--setup-owner nil)
 (defvar magit-auto-review--catalog-cache (make-hash-table :test #'equal))
 
@@ -72,6 +74,44 @@ When nil, a sole reviewer is used, or Codex for a pair."
                          (plist-get magit-auto-review--choice-adapter :menu))))
     (transient--refresh-transient)))
 
+(defun magit-auto-review--latest-codex-model (model effort)
+  "Return MODEL or a newer version in the same family supporting EFFORT."
+  (let ((pattern (rx string-start "gpt-" (group (+ digit) (* "." (+ digit)))
+                     "-" (group (+ (any "a-z0-9-"))) string-end))
+        (case-fold-search nil))
+    (save-match-data
+      (when (and model (string-match pattern model))
+        (let ((family (match-string 2 model))
+              (version (match-string 1 model)))
+          (dolist (entry (alist-get 'models (alist-get 'codex magit-auto-review--setup-catalogs)))
+            (let ((candidate (alist-get 'value entry)))
+              (when (and (member effort (alist-get 'efforts entry))
+                         (string-match pattern candidate)
+                         (equal family (match-string 2 candidate))
+                         (version< version (match-string 1 candidate)))
+                (setq version (match-string 1 candidate)
+                      model candidate)))))))
+    model))
+
+(defun magit-auto-review--upgrade-codex-model (role)
+  "Advance ROLE to the newest compatible version of its Codex family."
+  (when (equal (alist-get 'provider role) "codex")
+    (setf (alist-get 'model role)
+          (magit-auto-review--latest-codex-model (alist-get 'model role) (alist-get 'effort role)))))
+
+(defun magit-auto-review--refresh-model-defaults ()
+  "Update only inherited draft choices after fresh Codex discovery."
+  (dolist (field magit-auto-review--setup-auto-models)
+    (magit-auto-review--upgrade-codex-model (car (magit-auto-review--choice-target field))))
+  ;; Reviewer provider changes and automatic processing use the legacy defaults.
+  ;; Keep their provenance in sync so they cannot override an edited slot.
+  (when (and magit-auto-review--setup-auto-models (not magit-auto-review--choice-adapter))
+    (let* ((settings magit-auto-review--setup-settings)
+           (model (magit-auto-review--latest-codex-model
+                   (alist-get 'codex_model settings) (alist-get 'codex_effort settings))))
+      (setf (alist-get 'codex_model settings) model
+            (alist-get 'codex_model (alist-get '_compatibility settings)) model))))
+
 (defun magit-auto-review-refresh-choices ()
   "Refresh metadata for enabled providers without running inference."
   (interactive)
@@ -93,6 +133,8 @@ When nil, a sole reviewer is used, or Codex for a pair."
                     (setf (alist-get (intern provider) magit-auto-review--setup-catalogs) result
                           (alist-get (intern provider) magit-auto-review--setup-status) 'ready)
                     (puthash (list magit-auto-review-executable provider) result magit-auto-review--catalog-cache)
+                    (when (equal provider "codex")
+                      (magit-auto-review--refresh-model-defaults))
                     (magit-auto-review--setup-redraw)))
                 (lambda (error)
                   (when (eq token magit-auto-review--setup-token)
@@ -132,6 +174,9 @@ When nil, a sole reviewer is used, or Codex for a pair."
     (setq magit-auto-review--setup-settings (copy-tree (alist-get 'settings resolved) t)
           magit-auto-review--setup-catalogs nil
           magit-auto-review--setup-saved (and (alist-get 'session resolved) t)
+          magit-auto-review--setup-auto-models
+          (unless (or magit-auto-review--setup-saved magit-auto-review-codex-model)
+            (list 'reviewer_1_model 'reviewer_2_model 'processing_model))
           magit-auto-review--setup-roles-edited nil
           magit-auto-review--setup-provisional-processing
           (and (not (alist-get 'session resolved))
@@ -213,6 +258,8 @@ When nil, a sole reviewer is used, or Codex for a pair."
       (if (not target)
           (setf (alist-get field magit-auto-review--setup-settings) value)
         (cl-pushnew field magit-auto-review--setup-roles-edited)
+        (when (eq property 'model)
+          (setq magit-auto-review--setup-auto-models (delq field magit-auto-review--setup-auto-models)))
         (when (and (eq property 'provider) (not (equal value (alist-get 'provider role))))
           (setf (alist-get 'model role) (alist-get (intern (concat value "_model")) magit-auto-review--setup-settings)
                 (alist-get 'effort role) (alist-get (intern (concat value "_effort")) magit-auto-review--setup-settings)))
@@ -407,6 +454,10 @@ When nil, a sole reviewer is used, or Codex for a pair."
                       (append (magit-auto-review--identity) `((command . "settings") (,preset . t) (defaults . ,defaults))
                               overrides))))
     (magit-auto-review--normalize-setup-arrays magit-auto-review--setup-settings)
+    (unless magit-auto-review--setup-saved
+      (setq magit-auto-review--setup-auto-models
+            (cl-set-difference (list 'reviewer_1_model 'reviewer_2_model 'processing_model)
+                               magit-auto-review--setup-roles-edited)))
     (magit-auto-review-refresh-choices)))
 
 (defun magit-auto-review-setup-economical ()

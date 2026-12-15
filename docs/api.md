@@ -455,6 +455,12 @@ configuration of the shared review engine (one or two slots, the same provider
 allowed). Choices are subsequently independent and validated against fresh CLI
 metadata before execution. Metadata selection uses the existing `models` command.
 
+The Owner view includes `model_defaults` keyed by provider for switching providers.
+Only `uses_default_codex: true` permits automatic version selection in a settings
+draft. It indicates that session creation supplied no explicit Codex model, slots
+or processing choice. Saving settings or starting a batch clears the flag.
+Treat a missing flag as a pinned selection. Catalog refresh never writes settings.
+
 Standalone Owner fixes accept optional `final_review.depth` with values `low`,
 `medium` (default for new batches) and `max`. The session's effective value is
 for future fixes. A batch pins `review_depth` at creation. Its effective settings

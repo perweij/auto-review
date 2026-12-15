@@ -1974,6 +1974,35 @@
                          (codex_model . "gpt-6-luna") (codex_effort . "medium")))
       (synthesis_tests . "focused") (suggested_changes . :false) (unused . ,other))))
 
+(ert-deftest auto-review/catalog-upgrades-fresh-reviewer-and-processing-defaults-only ()
+  (dolist (mode '(fresh custom saved))
+    (auto-review-test-buffer
+     (let ((magit-auto-review-codex-model (and (eq mode 'custom) "gpt-6-luna"))
+           (magit-auto-review--catalog-cache (make-hash-table :test #'equal)))
+       (cl-letf (((symbol-function 'transient-setup) #'ignore)
+                 ((symbol-function 'magit-auto-review--call)
+                  (lambda (_) `((settings . ,(auto-review-test-slot-settings "codex" "codex"))
+                               (session . ,(and (eq mode 'saved) "/tmp/review")))))
+                 ((symbol-function 'magit-auto-review--async)
+                  (lambda (_request _event success _failure)
+                    (funcall success '((models . (((value . "gpt-6-luna") (efforts . ("medium")))
+                                                 ((value . "gpt-6.2-luna") (efforts . ("medium")))))))
+                    nil)))
+         (unwind-protect
+             (progn
+               (magit-auto-review-run)
+               (dolist (obj (list magit-auto-review--setup-settings
+                                  (alist-get '_compatibility magit-auto-review--setup-settings)))
+                 (should (equal (if (eq mode 'fresh) "gpt-6.2-luna" "gpt-6-luna")
+                                (alist-get 'codex_model obj))))
+               (dolist (field '(reviewer_1_model processing_model))
+                 (should (equal (if (eq mode 'fresh) "gpt-6.2-luna" "gpt-6-luna")
+                                (magit-auto-review--field-value field))))
+               (magit-auto-review--set-choice 'reviewer_1_model "gpt-6-luna")
+               (magit-auto-review-refresh-choices)
+               (should (equal "gpt-6-luna" (magit-auto-review--field-value 'reviewer_1_model))))
+           (magit-auto-review--setup-exited)))))))
+
 (ert-deftest auto-review/slot-submission-preserves-processor ()
   (dolist (provider '("claude" "codex"))
     (let* ((other (if (equal provider "claude") "codex" "claude"))
