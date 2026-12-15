@@ -67,8 +67,10 @@ class SlotTest(EngineFixture):
         self.assertNotIn('--base', codex)
         self.assertIn('comparison header', codex[-1])
         pr_command = providers.review_command(run.settings, run.runtime, 'reviewer-2', run.path, base)
-        self.assertEqual(['codex', 'exec', 'review'], pr_command[:3])
-        self.assertEqual(base, pr_command[pr_command.index('--base') + 1])
+        self.assertEqual(['codex', 'exec'], pr_command[:2])
+        self.assertNotIn('review', pr_command)
+        self.assertIn(f'git diff {base}...HEAD', ' '.join(pr_command))
+        self.assertIn('Reviewed comparison:', ' '.join(pr_command))
 
     def test_cleanup_permission_error_preserves_completed_reviews(self):
         from pr_review.isolation import IndependentWorkspace

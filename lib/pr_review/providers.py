@@ -70,12 +70,23 @@ def claude_settings(**settings):
 
 
 def review_command(settings, runtime, stage, directory, base_ref, instructions=""):
-    """``instructions`` extends the independent reviewer's system text for a non-PR workflow."""
+    """Use direct model calls so both reviewers can return a comparison header."""
     text = lambda name: (ROOT / "prompts" / name).read_text().rstrip("\n")
-    independent_text = lambda: text("independent.txt") + ("\n\n" + instructions.strip() if instructions else "")
     slot = next((s for s in settings.get("reviewer_slots", []) if s["id"] == stage), None)
     provider = slot["provider"] if slot else provider_for(settings, stage)
     independent = slot is not None or stage in ("claude", "codex")
+    if independent:
+        # A bare ref can be interpreted as the commit to review. Resolve both
+        # endpoints in the private checkout instead of giving the model the answer.
+        if not instructions:
+            instructions = text("independent-pr.txt").format(base_ref=base_ref)
+            request = "Review the specified pull request diff. Return the comparison header and assessment."
+        elif provider == "codex":
+            request = ("Perform an independent acceptance review of the specified local Git comparison. "
+                       "Return the comparison header and assessment in the requested format.")
+        else:
+            request = "Review the local candidate using the supplied comparison and report format."
+        independent_text = text("independent.txt") + "\n\n" + instructions.strip()
     choice = slot if slot else (None if independent else settings.get("processing"))
     model = choice["model"] if choice else settings[provider + "_model"]
     effort = choice["effort"] if choice else settings[provider + "_effort"]
@@ -83,16 +94,8 @@ def review_command(settings, runtime, stage, directory, base_ref, instructions="
              "-c", "model_reasoning_effort=" + (effort if provider == "codex" else settings["codex_effort"]),
              *codex_settings()]
     if independent and provider == "codex":
-        # Native review renders its own findings summary. Candidate acceptance
-        # needs the model's final message verbatim, including the comparison header.
-        target = ["--base", base_ref]
-        if instructions:
-            target = ["Perform an independent acceptance review of the specified local Git comparison. "
-                      "Return the comparison header and assessment in the requested format."]
-        else:
-            codex.insert(2, "review")
-        return codex + ["-c", "developer_instructions=" + json.dumps((ROOT / "prompts/independent.txt").read_text() + (("\n" + instructions.strip() + "\n") if instructions else ""), ensure_ascii=False),
-                        "--ephemeral", "--json", "-o", str(directory / f"reviews/{stage if slot else 'codex'}.md.tmp"), *target]
+        return codex + ["-c", "developer_instructions=" + json.dumps(independent_text + "\n", ensure_ascii=False),
+                        "--ephemeral", "--json", "-o", str(directory / f"reviews/{stage if slot else 'codex'}.md.tmp"), request]
     if not independent and provider == "codex":
         return codex + ["--ephemeral", "--json", "--output-schema", str(ROOT / f"prompts/{stage}.schema.json"),
                         "-o", str(directory / f"reviews/{stage}.codex.tmp"), "-"]
@@ -101,9 +104,7 @@ def review_command(settings, runtime, stage, directory, base_ref, instructions="
     if runtime.budget:
         args += ["--max-budget-usd", runtime.budget]
     if independent:
-        request = ("Review the local candidate using the supplied comparison and report format."
-                   if instructions else f"/code-review {effort} --max-findings default {base_ref}")
-        return args + ["--output-format", "stream-json", "--verbose", "--append-system-prompt", independent_text(),
+        return args + ["--output-format", "stream-json", "--verbose", "--append-system-prompt", independent_text,
                        "--disallowed-tools", *DENIED_TOOLS, "--", request]
     if stage in ("synthesis", "followup"):
         policy = "focused" if stage == "followup" else settings["synthesis_tests"]

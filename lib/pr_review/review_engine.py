@@ -279,6 +279,13 @@ def valid_comparison(record, candidate, report):
 
 def candidate_report(run, stage, provider, output, trace_handle):
     from . import environment, session_trace
+    if hasattr(run, 'candidate'):
+        comparison = run.candidate
+        directory = run.path / 'attempts'
+    else:
+        snapshot = run.manifest['snapshot']
+        comparison = dict(baseline=snapshot['merge_base'], sha=snapshot['head'])
+        directory = run.path / 'logs'
     # Slot preparation archives incomplete phases on resume. Track the pending
     # correction outside the phase, scoped to the same reviewer and inputs.
     retries = run.manifest.setdefault('comparison_retries', {})
@@ -287,14 +294,15 @@ def candidate_report(run, stage, provider, output, trace_handle):
     while True:
         argv = run.command(stage)
         if correcting:
+            say(f'[{stage}] Retrying review after a missing or invalid comparison or assessment')
             argv, _ = environment.provider_guidance(argv, b'', 'The previous report failed comparison validation. '
                 'Resolve the supplied endpoints, review that diff, and include the header and assessment.')
         report = independent_report(run, stage, argv, provider, output)
         record = run.manifest['phases'][stage]
-        if valid_comparison(record, run.candidate, report):
+        if valid_comparison(record, comparison, report):
             retries.pop(stage, None)
             return report
-        with tempfile.NamedTemporaryFile(dir=run.path / 'attempts', prefix=stage + '-rejected-',
+        with tempfile.NamedTemporaryFile(dir=directory, prefix=stage + '-rejected-',
                                          suffix='.md', delete=False) as rejected:
             rejected.write(report)
         record.update(status='failed', failure_reason='invalid_review_comparison', rejected_report=rejected.name)
@@ -333,12 +341,7 @@ def independent(run, stage):
             raise ApiError('independence_failed', 'Independent Claude inputs/output changed after Codex ran; start a new run to preserve independence')
         output.with_suffix(output.suffix + '.tmp').unlink(missing_ok=True)
         say(f'[{stage}] Running independent {stage.title()} review')
-        if hasattr(run, 'candidate'):
-            report = candidate_report(run, stage, provider, output, trace_handle)
-        else:
-            report = independent_report(run, stage, run.command(stage), provider, output)
-        if not report:
-            raise ApiError('model_failed', f'{stage} returned an empty independent review')
+        report = candidate_report(run, stage, provider, output, trace_handle)
         atomic_bytes(output, report)
         run.complete(stage, output)
         session_trace.complete(trace_handle, {'status': 'evidence_available', 'summary': output.read_text()[:1200]}, output)

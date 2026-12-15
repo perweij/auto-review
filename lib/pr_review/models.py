@@ -131,7 +131,7 @@ def discover(request, *, timeout=30):
         efforts = ([e.get("reasoningEffort") for e in model.get("supportedReasoningEfforts", [])]
                    if provider == "codex" else model.get("supportedEffortLevels", []))
         efforts = list(dict.fromkeys(e for e in efforts if isinstance(e, str) and e))
-        # This workflow requires explicit effort (including /code-review effort).
+        # This workflow requires explicit effort.
         # Do not invent levels when an older CLI omits capability metadata.
         if not efforts:
             continue

@@ -154,21 +154,23 @@ class SlotCommandTest(unittest.TestCase):
                 slots = [{'id': f'reviewer-{i}', 'provider': provider, 'model': f'model-{i}', 'effort': 'low'}
                          for i, provider in enumerate((first, second), 1)]
                 config = settings.validate({'reviewer_slots': slots})
-                run = SimpleNamespace(path=path, settings=config, manifest={'phases': {}}, save=lambda: None)
+                run = SimpleNamespace(path=path, settings=config, manifest={'phases': {}, 'snapshot': {
+                    'base': 'a' * 40, 'merge_base': 'b' * 40, 'head': 'c' * 40}}, save=lambda: None)
+                header = f"Reviewed comparison: {'b' * 40} {'c' * 40}\n"
                 run.command = lambda stage: providers.review_command(config, providers.Runtime(), stage, path, 'base')
                 def model(stage, argv):
                     self.assertIn(next(s['model'] for s in slots if s['id'] == stage), argv)
                     run.manifest['phases'][stage] = {}
                     if providers.provider_for(config, stage) == 'codex':
-                        (path / 'reviews' / f'{stage}.md.tmp').write_text(stage)
-                    return SimpleNamespace(events=[{'type': 'result', 'subtype': 'success', 'result': stage}]), None
+                        (path / 'reviews' / f'{stage}.md.tmp').write_text(header + stage)
+                    return SimpleNamespace(events=[{'type': 'result', 'subtype': 'success', 'result': header + stage}]), None
                 run.model = model
-                run.complete = lambda stage, output: self.assertEqual(output.read_text().strip(), stage)
+                run.complete = lambda stage, output: self.assertEqual(output.read_text().strip(), header + stage)
                 with patch.object(pipeline.cache, 'inputs', return_value={}), patch.object(pipeline.cache, 'reusable', return_value=False):
                     for slot in slots:
                         pipeline.independent(run, slot['id'])
-                self.assertEqual((path / 'reviews/reviewer-1.md').read_text().strip(), 'reviewer-1')
-                self.assertEqual((path / 'reviews/reviewer-2.md').read_text().strip(), 'reviewer-2')
+                self.assertEqual((path / 'reviews/reviewer-1.md').read_text().strip(), header + 'reviewer-1')
+                self.assertEqual((path / 'reviews/reviewer-2.md').read_text().strip(), header + 'reviewer-2')
 
     def test_required_providers_include_processing_and_deduplicate_slots(self):
         from pr_review import settings
@@ -237,7 +239,10 @@ class SlotCommandTest(unittest.TestCase):
                         self.assertIn('/run/reviews/' + stage + '.md.tmp', cmd)
                     else:
                         self.assertEqual(cmd[cmd.index('--effort') + 1], slot['effort'])
-                        self.assertIn('/code-review ' + slot['effort'], cmd[-1])
+                        self.assertNotIn('/code-review', cmd[-1])
+                    self.assertIn('git merge-base base HEAD', ' '.join(cmd))
+                    self.assertIn('git diff base...HEAD', ' '.join(cmd))
+                    self.assertIn('Reviewed comparison:', ' '.join(cmd))
 
 
 class LegacyBytesTest(unittest.TestCase):

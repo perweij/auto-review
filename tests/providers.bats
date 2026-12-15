@@ -59,7 +59,7 @@ load helpers/fixture
     grep -q 'for every original finding' "$FIXTURE/synthesis-stdin"
     grep -q 'attribute it to the supplied reviewer slot ID' "$FIXTURE/synthesis-stdin"
     run ! grep -q 'You are the sole reviewer' "$FIXTURE/synthesis-stdin"
-    jq -se 'any(.[]; .tool=="codex" and (.args|index("gpt-6-luna")) and (.args|index("review"))) and any(.[]; .tool=="claude" and (.args|index("haiku")) and (.args|index("--json-schema")))' "$FIXTURE/calls.jsonl"
+    jq -se 'any(.[]; .tool=="codex" and (.args|index("gpt-6-luna")) and (.args[-1]|startswith("Review the specified pull request diff"))) and any(.[]; .tool=="claude" and (.args|index("haiku")) and (.args|index("--json-schema")))' "$FIXTURE/calls.jsonl"
 }
 
 @test "Codex alone needs no Claude calls and resumes its structured review" {
@@ -118,10 +118,10 @@ load helpers/fixture
     [[ $(wc -l < "$FIXTURE/stages") == 7 ]]
 }
 
-@test "dual reviewer effort is explicit in both Claude effort controls" {
+@test "dual reviewer effort is explicit in the direct reviewer commands" {
     run_review --claude-1-effort medium --codex-1-effort low --codex-2-effort low --processing codex-2
     assert_success
-    jq -se 'any(.[]; .tool=="claude" and (.args|index("/code-review medium --max-findings default refs/pr-review/7/base")) and (.args|index("medium")))' "$FIXTURE/calls.jsonl"
+    jq -se 'any(.[]; .tool=="claude" and (.args[-1]|startswith("Review the specified pull request diff")) and (.args[.args|index("--effort")+1]=="medium"))' "$FIXTURE/calls.jsonl"
     jq -se '[.[]|select(.tool=="codex" and (.args|index("--output-schema")))] | length==2 and all(.[]; .args|index("model_reasoning_effort=low"))' "$FIXTURE/calls.jsonl"
 }
 
@@ -163,7 +163,7 @@ load helpers/fixture
     manifest_is '.configuration.reviewer_slots[0].model=="haiku" and .configuration.reviewer_slots[1].model=="gpt-6.1-terra" and .configuration.processing.model=="gpt-6.1-terra"'
     [[ $output == *'reviewer-1: claude-9 = claude / haiku / high'* ]]
     [[ $output == *'processing: codex-10 = codex / gpt-6.1-terra / high'* ]]
-    jq -se 'any(.[]; .tool=="claude" and (.args|index("/code-review high --max-findings default refs/pr-review/7/base")) and (.args|index("haiku"))) and ([.[]|select(.tool=="codex" and (.args|index("--output-schema")))] | length==2 and all(.[]; .args|index("gpt-6.1-terra")))' "$FIXTURE/calls.jsonl"
+    jq -se 'any(.[]; .tool=="claude" and (.args[-1]|startswith("Review the specified pull request diff")) and (.args|index("haiku"))) and ([.[]|select(.tool=="codex" and (.args|index("--output-schema")))] | length==2 and all(.[]; .args|index("gpt-6.1-terra")))' "$FIXTURE/calls.jsonl"
 }
 
 @test "expensive preset keeps direct automatic review for new numbered names" {

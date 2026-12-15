@@ -249,8 +249,7 @@ class Review(Store):
         return Session({'session': str(self.root), 'generation': generation(self.path, self.manifest)})
 
 
-def capabilities(enabled, processing, runtime, cwd, *, independent_providers=None, forge=None):
-    independent_providers = enabled if independent_providers is None else independent_providers
+def capabilities(enabled, processing, runtime, cwd, *, forge=None):
     from .forge import adapter
     selected_forge = adapter(forge)
     required = ['git', selected_forge.executable, *enabled]
@@ -264,9 +263,8 @@ def capabilities(enabled, processing, runtime, cwd, *, independent_providers=Non
               (['git', 'worktree', '-h'], ['--detach']),
               (['git', 'fetch', '-h'], ['--refmap', 'write-fetch-head', '--no-tags'])]
     if 'codex' in enabled:
-        if 'codex' in independent_providers:
-            checks.append((['codex', 'exec', 'review', '--help'], ['--base', '--output-last-message', '--json', '--ephemeral', '--model', '--config', '--strict-config']))
-        checks += [(['codex', 'exec', '--help'], ['--skip-git-repo-check', '--output-last-message', '--json', '--ephemeral'] + (['--output-schema'] if processing == 'codex' else [])),
+        checks += [(['codex', 'exec', '--help'], ['--skip-git-repo-check', '--output-last-message', '--json', '--ephemeral',
+                                                '--model', '--config', '--strict-config'] + (['--output-schema'] if processing == 'codex' else [])),
                    (['codex', 'login', '--help'], ['status'])]
     if 'claude' in enabled:
         checks += [(['claude', '--help'], ['--print', '--model', '--effort', '--permission-mode', '--output-format', 'stream-json', '--verbose', '--include-partial-messages',
@@ -322,10 +320,8 @@ def execute(request, *, confirm_trust=None):
             from .models import validate_selection
             validate_selection(configuration, request['catalogs'], reviewers=kind != 'followup')
         enabled = required_providers(configuration, kind)
-        independent_providers = (configuration['reviewers'] if kind != 'followup' and
-                                 requires_independent(configuration, saved_manifest) else [])
         tools = capabilities(enabled, configuration['processing_provider'], runtime, repo.cwd,
-                             independent_providers=independent_providers, forge=repo.project.forge)
+                             forge=repo.project.forge)
         if request.get('_cli_config'):
             from .cli_settings import summary, validate_models
             validate_models(configuration, request.get('catalogs'), reviewers=kind != 'followup')

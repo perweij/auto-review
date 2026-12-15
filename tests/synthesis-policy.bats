@@ -8,10 +8,10 @@ assert_focused_independent_reviews() {
     jq -e --rawfile policy "$PROJECT_ROOT/prompts/independent.txt" '
         [.[]|select(.stage=="reviewer-1")][-1].argv as $claude |
         [.[]|select(.stage=="reviewer-2")][-1].argv as $codex |
-        $claude[$claude|index("--append-system-prompt")+1]==($policy|rtrimstr("\n")) and
-        ([$codex[]|select(startswith("developer_instructions="))|ltrimstr("developer_instructions=")|fromjson]==[$policy]) and
-        $codex[$codex|index("--base")+1]=="refs/pr-review/7/base" and
-        $codex[1:3]==["exec","review"]' "$saved/logs/commands.json"
+        $claude[$claude|index("--append-system-prompt")+1] as $instructions |
+        ($instructions|startswith($policy) and contains("git diff refs/pr-review/7/base...HEAD")) and
+        ([$codex[]|select(startswith("developer_instructions="))|ltrimstr("developer_instructions=")|fromjson]==[$instructions+"\n"]) and
+        $codex[1]=="exec" and $codex[2]!="review"' "$saved/logs/commands.json"
 }
 
 @test "focused policy reaches both independent reviewers and synthesis while resume reuses all stages" {

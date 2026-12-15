@@ -24,8 +24,7 @@ A standalone command-line interface uses the same backend and saved reviews.
 - Linux, Python 3.9+, Git, and the GitHub CLI (`gh`) or GitLab CLI (`glab`) for the selected forge.
 - A user-managed sandbox container as the execution security boundary.
 - Authenticated Claude Code and/or Codex CLI installations for the providers you
-  enable. New reviews default to both. Claude requires its `/code-review` skill
-  and support for `auto` permission mode.
+  enable. New reviews default to both. Claude must support `auto` permission mode.
 - For Emacs: Emacs 29.1+, Magit 4.6+, and Transient 0.13+.
   Forge is optional and adds pull-request menu integration.
 

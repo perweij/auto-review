@@ -1,4 +1,5 @@
 """Independent slot isolation and recovery against disposable Git fixtures."""
+import json
 import os
 from pathlib import Path
 import shutil
@@ -133,11 +134,15 @@ class IsolationTest(unittest.TestCase):
             run.tools, run.runtime, run.active = {'claude': 'mock', 'codex': 'mock'}, providers.Runtime(), None
             run.save = Mock()
             run.begin, run.reset_publication = Mock(), Mock()
+            header = f"Reviewed comparison: {head} {head}"
             def command(stage):
                 if stage == 'reviewer-1':
-                    return ['/bin/sh', '-c', 'mkdir -p __pycache__; printf data > __pycache__/generated; ln -s /etc/passwd generated-link; printf \'%s\\n\' \'{"type":"result","subtype":"success","is_error":false,"result":"first finding"}\'']
-                return ['/bin/sh', '-c', 'if [ "${FAIL_SLOT:-}" = 1 ]; then exit 42; fi; printf "second finding\\n" > "$1"; printf \'%s\\n\' \'{"type":"review.completed"}\'',
-                        'review', str(state / 'reviews/reviewer-2.md.tmp')]
+                    event = json.dumps(dict(type='result', subtype='success', is_error=False, result=header + '\nfirst finding'))
+                    return ['/bin/sh', '-c', 'mkdir -p __pycache__; printf data > __pycache__/generated; '
+                            'ln -s /etc/passwd generated-link; printf "%s\\n" "$1"', 'review', event]
+                return ['/bin/sh', '-c', 'if [ "${FAIL_SLOT:-}" = 1 ]; then exit 42; fi; '
+                        'printf "%s\\nsecond finding\\n" "$2" > "$1"; printf \'%s\\n\' \'{"type":"review.completed"}\'',
+                        'review', str(state / 'reviews/reviewer-2.md.tmp'), header]
             run.command = command
             with patch.dict(os.environ, {'XDG_STATE_HOME': str(root / 'xdg'), 'HOME': str(root / 'home'),
                                          'CODEX_HOME': str(root / 'home/.codex'),
@@ -153,8 +158,8 @@ class IsolationTest(unittest.TestCase):
                 pipeline.prepare_slots(run, run.settings['reviewer_slots'])
                 pipeline.independent(run, 'reviewer-2')
                 self.assertEqual(run.manifest['phases']['reviewer-1']['fingerprint'], first_fingerprint)
-                self.assertEqual((state / 'reviews/reviewer-1.md').read_text(), 'first finding\n')
-                self.assertEqual((state / 'reviews/reviewer-2.md').read_text(), 'second finding\n')
+                self.assertEqual((state / 'reviews/reviewer-1.md').read_text(), header + '\nfirst finding\n')
+                self.assertEqual((state / 'reviews/reviewer-2.md').read_text(), header + '\nsecond finding\n')
                 with patch.object(run, 'model', side_effect=AssertionError('valid work must be reused')):
                     pipeline.independent(run, 'reviewer-1')
                     pipeline.independent(run, 'reviewer-2')

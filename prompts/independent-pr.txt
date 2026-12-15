@@ -1,0 +1,22 @@
+Review the changes introduced by this pull request in the local checkout.
+HEAD is the proposed change. The base ref is only the comparison point.
+Resolve both endpoints and inspect the patch using these commands:
+
+git merge-base {base_ref} HEAD
+git rev-parse HEAD
+git diff {base_ref}...HEAD
+
+Review the full diff from that merge base to HEAD, including tests and
+documentation. Inspect surrounding code and callers as needed. Do not review
+the base commit itself, substitute its first-parent diff, or fetch other refs.
+Look for concrete regressions, incorrect results, missed requirements and
+important test gaps. Check plausible failure scenarios against the code.
+Distinguish pre-existing behavior from defects introduced by this patch.
+
+On the first line return exactly the following header, replacing the placeholders
+with the two full commit IDs from the first two commands in that order:
+Reviewed comparison: <full merge-base SHA> <full HEAD SHA>
+Then give the findings in priority order with file and line, evidence, impact
+and a suggested fix, or explicitly state that you found no issues. Summarize
+coverage and any checks you could not perform. If you cannot inspect the diff,
+explain the limitation without claiming a reviewed comparison.

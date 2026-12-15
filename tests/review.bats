@@ -18,13 +18,41 @@ load helpers/fixture
     grep -q 'review-context.json' "$FIXTURE/synthesis-stdin"
     jq -e '.change.source.head != null and .timeline != null' "$(run_directory)/context/review-context.json"
     jq -se 'all(.[]; (.tool != "gh") or (.args | index("--comments") | not))' "$FIXTURE/calls.jsonl"
-    jq -se 'any(.[]; .tool == "claude" and (.args | index("/code-review high --max-findings default refs/pr-review/7/base")))' "$FIXTURE/calls.jsonl"
+    manifest_is '.snapshot as $s | all(.phases["reviewer-1"], .phases["reviewer-2"]; .reported_comparison == [$s.merge_base, $s.head])'
     jq -se 'any(.[]; .tool == "codex" and (.args | index("sandbox_mode=danger-full-access")) and (.args | index("--ephemeral")) and (.args | index("--strict-config")))' "$FIXTURE/calls.jsonl"
     jq -se 'all(.[] | select((.args | join(" ") | test("PR_REVIEW_AUTH_OK|--input-format stream-json")) | not);
         .args | all(.[]; test("^--(fix|comment|bare|setting-sources|strict-mcp-config)$|^--dangerously|^checks$|check-runs") | not))' "$FIXTURE/calls.jsonl"
     [ -z "$(git -C "$FIXTURE/repo-review-pr-7" status --porcelain)" ]
     [ -z "$(git for-each-ref --format='%(refname)' refs/remotes/)" ]
     [ "$(stat -c %a "$(run_directory)/manifest.json")" = 600 ]
+}
+
+@test "a base-commit review is corrected in isolation using the merge base even after the target branch advances" {
+    advanced=$(printf 'base branch advanced\n' | git commit-tree "$BASE^{tree}" -p "$BASE")
+    git push -q "$FIXTURE/remote.git" "$advanced:refs/heads/main"
+    export MOCK_WRONG_TARGET=claude
+    run_review
+    assert_success
+    [ "$(stage_log)" = $'claude\nclaude\ncodex\nsynthesis\ncontributions' ]
+    manifest_is '.snapshot as $s | $s.base != $s.merge_base and all(.phases["reviewer-1"], .phases["reviewer-2"]; .reported_comparison == [$s.merge_base, $s.head])'
+    grep -F "Reviewed comparison: $BASE $advanced" "$(run_directory)"/logs/reviewer-1-rejected-*.md
+    grep -F "Reviewed comparison: $BASE $HEAD_SHA" "$(run_directory)/reviews/reviewer-1.md"
+    run_review
+    assert_success
+    [ "$(stage_log)" = $'claude\nclaude\ncodex\nsynthesis\ncontributions' ]
+}
+
+@test "missing comparison twice stops synthesis and resume reuses the successful reviewer" {
+    export MOCK_MISSING_TARGET=codex
+    run_review
+    assert_failure
+    [ "$(stage_log)" = $'claude\ncodex\ncodex' ]
+    manifest_is '.phases["reviewer-2"].failure_reason=="invalid_review_comparison" and .phases["reviewer-1"].status=="completed"'
+    [ ! -e "$(run_directory)/reviews/reviewer-2.md" ]
+    unset MOCK_MISSING_TARGET
+    run_review
+    assert_success
+    [ "$(stage_log)" = $'claude\ncodex\ncodex\ncodex\nsynthesis\ncontributions' ]
 }
 
 @test "each CLI authentication failure stops before checkout or models" {

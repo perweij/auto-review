@@ -306,6 +306,17 @@ emit_structured() {
         echo '{"type":"turn.completed"}'
     else cat; fi
 }
+if [[ $stage == claude || $stage == codex ]]; then
+    base_ref=$(git for-each-ref --format='%(refname)' 'refs/pr-review/*/base')
+    base=$(git merge-base "$base_ref" HEAD)
+    head=$(git rev-parse HEAD)
+    header="Reviewed comparison: $base $head"
+    if [[ ${MOCK_WRONG_TARGET:-} == "$stage" && $* != *'previous report failed comparison validation'* ]]; then
+        header="Reviewed comparison: $(git rev-parse "$base_ref^1") $(git rev-parse "$base_ref")"
+    elif [[ ${MOCK_MISSING_TARGET:-} == "$stage" ]]; then
+        header=""
+    fi
+fi
 if [[ $stage == codex ]]; then
     if [[ ${MOCK_REWRITE_BASE:-} == 1 ]]; then
         if [[ $HOME == */isolated-review-*/home ]]; then
@@ -325,12 +336,12 @@ if [[ $stage == codex ]]; then
             git --git-dir="$FIXTURE/remote.git" update-ref "$ref" "$new"
         fi
     fi
-    while (($#)); do if [[ $1 == -o ]]; then echo "${MOCK_REVIEW_TEXT:-Codex finding: inspect source.txt:1}" > "$2"; break; fi; shift; done
+    while (($#)); do if [[ $1 == -o ]]; then printf '%s\n%s\n' "$header" "${MOCK_REVIEW_TEXT:-Codex finding: inspect source.txt:1}" > "$2"; break; fi; shift; done
     echo '{"type":"review.completed"}'
 elif [[ $stage == claude ]]; then
     echo '{"type":"assistant","message":"investigating"}'
     if [[ ${MOCK_CLAUDE_ERROR:-} == 1 ]]; then echo '{"type":"result","subtype":"error_max_budget_usd","is_error":true,"result":"Budget exceeded"}'
-    else jq -nc --arg text "${MOCK_REVIEW_TEXT:-Claude independent finding: source.txt:1}" '{type:"result",subtype:"success",is_error:false,result:$text,permission_denials:[]}'; fi
+    else jq -nc --arg header "$header" --arg text "${MOCK_REVIEW_TEXT:-Claude independent finding: source.txt:1}" '{type:"result",subtype:"success",is_error:false,result:($header+"\n"+$text),permission_denials:[]}'; fi
 elif [[ $stage == followup ]]; then
     if [[ -f $FIXTURE/followup-model.json ]]; then result=$(cat "$FIXTURE/followup-model.json")
     else result='{"assessments":[{"thread_key":"thread:T1","outcome":"ADDRESSED","evidence":"Current implementation persists the retry key.","limitations":"Code tracing only; no tests run.","suggested_reply":""}]}'; fi

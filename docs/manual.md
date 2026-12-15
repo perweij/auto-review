@@ -30,7 +30,7 @@ Requires Linux, Python 3.9+, Git, `gh`, and the model CLIs for enabled reviewers
 The backend uses the Python standard library; no pip installation, Bash, jq,
 external `flock`, or external `timeout` is needed at runtime.
 The CLI checks capabilities through help output before creating a worktree.
-Claude must support its `/code-review` skill and `auto` permission mode.
+Claude must support `auto` permission mode.
 Use authenticated CLI installations (`gh auth login`, `codex login`, and
 `claude auth login`). For HTTPS Git authentication through `GH_TOKEN`, configure
 `gh auth setup-git`.
@@ -436,10 +436,17 @@ selected policy is saved for resume; new reviews default to `focused`. Changing 
 refreshes synthesis and discussion matching while reusing unchanged independent
 reviews. The previous completed generation and human edits remain in history.
 
-Claude receives independent-review instructions through its appended system
-prompt; Codex receives them through `developer_instructions`, while retaining
-the native `--base` review target. Policy changes are included in
-review cache identities, so changed instructions trigger a replacement review.
+Each independent reviewer uses a direct model call (`claude -p` or `codex exec`)
+to inspect `git diff <base-ref>...HEAD` in its private checkout. The reviewer
+must report the full merge-base and head commit IDs followed by an assessment.
+The merge base can differ from the tip of the target branch.
+
+If either ID is missing or incorrect, or the assessment is empty, the toolkit
+saves the rejected report under `logs/` and retries that reviewer once. A second
+failure stops synthesis. Resume normally to retry the failed reviewer. Completed
+peer reviews remain reusable while their inputs are unchanged. A full review
+resumed from an older version reruns independent reviewers whose instructions
+have changed.
 
 ## Reviewer publication
 

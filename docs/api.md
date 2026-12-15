@@ -738,6 +738,12 @@ checks, or have no executed checks and a justified `inspection_only_reason`.
   use focused checks; `synthesis_tests=full` permits a suite only in synthesis
   (or the single-provider structured review). Freeze the complete settings for
   confirmation retries; do not re-read global frontend defaults.
+  Each independent review phase records `expected_comparison` and
+  `reported_comparison` as ordered pairs of full commit IDs (merge base, PR head).
+  An unparseable header gives a null `reported_comparison`. After one automatic
+  correction, an invalid comparison or missing assessment returns
+  `invalid_review_comparison` before synthesis. Resume the session to retry the
+  failed reviewer.
   Without a `session` in the request, completion returns `{sessions: [...]}` with
   the same descriptors as `discover`, scoped to the resolved repository and PR.
   With a `session`, completion returns `{session, generation, new_review_ready}`.
