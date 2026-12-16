@@ -40,8 +40,10 @@ your review directly. Team requests and ordinary PR assignments do not trigger
 the tag. Press `g` to update it after reviewing or switching GitHub accounts.
 If sibling clones share a review worktree, opening the PR finds the saved Reviewer
 session belonging to that worktree.
-Select a PR with `RET`, or use `R` to open its setup and `r` to run it. The setup
-menu shows the target PR. A sole old saved review is never selected automatically.
+Use `RET` to open a PR and check for branch updates. From the list, `R` opens
+the selected PR's settings directly, skipping the sync prompt and Owner feedback
+refresh. Use `r` to run a review or `S` to save Owner settings. A sole old
+saved review is never selected automatically.
 
 If there are several repository remotes, choose which repository to list. Use `o`
 in the list to open a known PR number. `C-u M-x magit-auto-review` accepts a PR

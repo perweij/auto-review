@@ -135,9 +135,10 @@
     (magit-auto-review--open-pr default-directory (alist-get 'pr pull) (alist-get 'repository pull))))
 
 (defun magit-auto-review-pulls-run ()
-  "Open setup for the selected PR; no model runs until Run/resume is chosen."
+  "Open setup directly in the selected PR's toolkit buffer."
   (interactive)
-  (magit-auto-review-pulls-open)
+  (let ((magit-auto-review--configure-only t))
+    (magit-auto-review-pulls-open))
   (if (derived-mode-p 'magit-auto-review-owner-mode)
       (magit-auto-review-owner-setup)
     (magit-auto-review-run)))

@@ -77,6 +77,10 @@ A different automatic operation makes the saved log current again.")
 (defvar-local magit-auto-review--run-settings nil)
 (defvar-local magit-auto-review--notice nil)
 (defvar magit-auto-review--collapse-on-render nil)
+(defvar magit-auto-review--configure-only nil
+  "Non-nil while opening a PR directly into settings without background checks.")
+(defvar-local magit-auto-review-sync--ticket nil
+  "Identity of the latest pending branch sync check from this buffer.")
 
 (defvar magit-auto-review-file-mode-map
   (let ((map (make-sparse-keymap)))
@@ -777,6 +781,8 @@ Ask which session to open when more than one matches.  Discovery is local."
 
 (defun magit-auto-review--open-pr (directory number &optional repository forge skip-sync)
   "Open NUMBER using the remembered toolkit for DIRECTORY and REPOSITORY."
+  ;; A previous asynchronous open must not take over a newer selection.
+  (setq magit-auto-review-sync--ticket nil)
   (let* ((context (when (or (not repository) (equal forge "gitlab")
                             (string-prefix-p "gitlab.com/" (or repository "")))
                     (magit-auto-review--resolve-target directory number repository forge)))
@@ -795,7 +801,8 @@ Ask which session to open when more than one matches.  Discovery is local."
                         (magit-auto-review-owner-open directory number repository kind)
                       (magit-auto-review-owner-open directory number repository)))
                 (magit-auto-review--open-review-pr directory number repository context)))))
-      (if (and (not skip-sync) (equal kind "github") (eq t (alist-get 'branch_sync choice)))
+      (if (and (not (or skip-sync magit-auto-review--configure-only))
+               (equal kind "github") (eq t (alist-get 'branch_sync choice)))
           (magit-auto-review-sync-entry directory repository number open-toolkit)
         (funcall open-toolkit)))))
 

@@ -12,7 +12,6 @@
 (defvar-local magit-auto-review-sync--candidate nil)
 (defvar-local magit-auto-review-sync--continue nil)
 (defvar-local magit-auto-review-sync--process nil)
-(defvar-local magit-auto-review-sync--ticket nil)
 
 (defun magit-auto-review-sync--request (command &rest fields)
   (append (list (cons 'command command)) magit-auto-review-sync--target fields))

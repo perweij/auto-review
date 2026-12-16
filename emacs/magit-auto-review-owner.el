@@ -1119,7 +1119,7 @@
       (dolist (section magit-auto-review-owner--sections)
         (magit-section-hide section))
       (goto-char (point-min))
-      (unless (process-live-p magit-auto-review-owner--process)
+      (unless (or magit-auto-review--configure-only (process-live-p magit-auto-review-owner--process))
         (magit-auto-review-owner-fetch)))))
 
 (defun magit-auto-review-owner-show-import (result directory)

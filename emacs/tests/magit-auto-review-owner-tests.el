@@ -235,7 +235,7 @@
              (should (string-match-p "No GitHub reply is needed" (buffer-string))))
            (execute-kbd-macro "+")
            (should (eq (oref transient--prefix command) 'magit-auto-review-owner-all-menu)))
-       (when transient--prefix (execute-kbd-macro "q"))))))
+       (while transient--prefix (execute-kbd-macro "q"))))))
 
 (ert-deftest owner/reply-and-recovery-menus-follow-selection ()
   (owner-test-buffer
@@ -1237,6 +1237,33 @@
                             (magit-auto-review-owner--dashboard-step view nil)))
      (setf (alist-get 'replies view) '(((source . "thread:T1") (status . "published"))))
      (should (string-search "x resolves that thread" (magit-auto-review-owner--dashboard-step view nil))))))
+
+(ert-deftest owner/pr-list-configure-opens-settings-without-starting-refresh ()
+  (save-window-excursion
+    (with-temp-buffer
+      (switch-to-buffer (current-buffer))
+      (magit-auto-review-pulls-mode)
+      (magit-auto-review--pulls-accept
+       '((toolkit . "owner") (pull_requests . (((pr . 7) (repository . "github.com/org/repo")
+                                                (state . "OPEN") (title . "Feature"))))))
+      (let (opened)
+        (cl-letf (((symbol-function 'magit-auto-review--call)
+                   (lambda (request)
+                     (pcase (alist-get 'command request)
+                       ("toolkit" '((toolkit . "owner") (branch_sync . t)))
+                       ("owner-open" (should (= (alist-get 'pr request) 7)) (owner-test-view))
+                       ("owner-read" (should (equal (alist-get 'session request) "/test/owner")) (owner-test-view))
+                       (_ (ert-fail request)))))
+                  ((symbol-function 'magit-auto-review--async)
+                   (lambda (request &rest _) (should (equal (alist-get 'command request) "models")) nil)))
+          (unwind-protect
+              (progn
+                (execute-kbd-macro "R")
+                (setq opened (current-buffer))
+                (should (derived-mode-p 'magit-auto-review-owner-mode))
+                (should (eq (oref transient--prefix command) 'magit-auto-review-owner-settings-menu)))
+            (when transient--prefix (execute-kbd-macro "q"))
+            (when (buffer-live-p opened) (kill-buffer opened))))))))
 
 (ert-deftest owner/reopening-adopts-current-view ()
   (save-window-excursion

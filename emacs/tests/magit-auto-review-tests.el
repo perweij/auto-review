@@ -236,6 +236,54 @@
           (dolist (buffer (list listing review))
             (when (buffer-live-p buffer) (kill-buffer buffer))))))))
 
+(ert-deftest auto-review/pr-list-configure-ignores-earlier-sync-offers ()
+  (save-window-excursion
+    (with-temp-buffer
+      (switch-to-buffer (current-buffer))
+      (magit-auto-review-pulls-mode)
+      (magit-auto-review--pulls-accept (auto-review-test-pulls t))
+      (let ((listing (current-buffer)) (prompts 0) checks opened configured
+            (behind '((state . "OPEN") (behind . 3) (baseRefName . "main"))))
+        (cl-letf (((symbol-function 'magit-auto-review--call)
+                   (lambda (request)
+                     (pcase (alist-get 'command request)
+                       ("toolkit" '((toolkit . "reviewer") (branch_sync . t)))
+                       ("discover" '((sessions . nil)))
+                       ("settings" (setq configured (alist-get 'pr request))
+                        `((settings . ,(auto-review-test-settings))))
+                       (_ (ert-fail request)))))
+                  ((symbol-function 'magit-auto-review--async)
+                   (lambda (request _event success failure)
+                     (pcase (alist-get 'command request)
+                       ("sync-status" (push (cons success failure) checks))
+                       ("models" (funcall success (auto-review-test-models (alist-get 'provider request))))
+                       (_ (ert-fail request)))
+                     nil))
+                  ((symbol-function 'y-or-n-p) (lambda (_) (cl-incf prompts) nil)))
+          (unwind-protect
+              (progn
+                (execute-kbd-macro (kbd "RET"))
+                (funcall (caar checks) behind)
+                (push (current-buffer) opened)
+                (should (equal magit-auto-review--target 2))
+                (switch-to-buffer listing)
+                ;; A second check for #2 is still in flight when we configure #1.
+                (execute-kbd-macro (kbd "RET"))
+                (re-search-forward "^#1 ")
+                (execute-kbd-macro "R")
+                (unless (eq listing (current-buffer)) (push (current-buffer) opened))
+                (should (equal configured 1))
+                (should (= (length checks) 2))
+                (with-current-buffer listing
+                  (funcall (caar checks) behind)
+                  (funcall (cdar checks) '(error "late failure")))
+                (should (= prompts 1))
+                (should (eq (window-buffer) (car opened)))
+                (should (equal magit-auto-review--target 1))
+                (should (eq (oref transient--prefix command) 'magit-auto-review-setup-menu)))
+            (when transient--prefix (execute-kbd-macro "q"))
+            (dolist (buffer opened) (when (buffer-live-p buffer) (kill-buffer buffer)))))))))
+
 (ert-deftest auto-review/pr-list-highlights-personal-review-requests ()
   (with-temp-buffer
     (magit-auto-review-pulls-mode)
