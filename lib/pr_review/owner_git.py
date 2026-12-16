@@ -8,7 +8,7 @@ import stat
 import tempfile
 import uuid
 
-from .forge_context import owner_change
+from .forge_context import owner_change, read_change, source_retry_ref, source_still_matches
 
 from .common import ApiError, digest, now
 from .events import emit
@@ -18,13 +18,31 @@ from .storage import hash_file
 
 
 def fetch_head(session, state):
-    ref = "refs/pr-owner/" + digest([session.repo.identity, session.repo.pr])[:24] + "/remote"
-    session.repo.git("fetch", "--no-tags", "--no-write-fetch-head", "--refmap=", session.repo.remote,
-                     f"+{session.repo.forge.head_ref(session.repo.pr)}:{ref}")
-    head = session.repo.git("rev-parse", ref).stdout.strip()
-    if head != owner_change(state)['source']['head']:
-        raise ApiError("stale_source", "PR head changed during fetch; refresh and retry.")
-    return head
+    repo = session.repo
+    ref = "refs/pr-owner/" + digest([repo.identity, repo.pr])[:24] + "/remote"
+    change = owner_change(state)
+    source = change['source']
+
+    def fetch(remote_ref):
+        repo.git("fetch", "--no-tags", "--no-write-fetch-head", "--refmap=", repo.remote,
+                 f"+{remote_ref}:{ref}")
+        return repo.git("rev-parse", ref).stdout.strip()
+
+    head_ref = repo.forge.head_ref(repo.pr)
+    head = fetch(head_ref)
+    if head == source['head']:
+        return head
+    if retry_ref := source_retry_ref(repo, change):
+        emit("progress", message=f"Fetched {head_ref} at {head}, expected {source['head']}. "
+             f"Retrying with the same-repository source branch {retry_ref} and fresh PR metadata.")
+        head_ref = retry_ref
+        head = fetch(head_ref)
+        if head == source['head']:
+            if not source_still_matches(read_change(repo), source):
+                raise ApiError("stale_source", "PR state or source changed during the branch retry; refresh and retry.")
+            return head
+    raise ApiError("stale_source", f"PR source could not be verified; refresh and retry. "
+                   f"Fetched {head_ref} at {head}, expected {source['head']}.")
 
 
 def prepare(session, state):

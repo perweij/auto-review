@@ -174,23 +174,18 @@ class Review(Store):
                 refs = self.repo.git('ls-remote', '--refs', self.repo.remote, ref).stdout.splitlines()
                 expected_base = next((line.split()[0] for line in refs
                                       if len(line.split()) == 2 and line.split()[1] == ref), None)
-            same_source = retry_source is None or (
-                pr['state'] == 'open' and not pr.get('cross_project') and pr['source'] == retry_source)
+            same_source = retry_source is None or forge_context.source_still_matches(pr, retry_source)
             if same_source and head == pr['source']['head'] and base == expected_base and branch == pr['target']['branch']:
                 break
             say(f'Warning: PR refs changed during setup (attempt {attempt+1}); refreshing snapshot; '
                 f'fetched head={head}, base={base}, base_branch={branch}; '
                 f'metadata head={pr["source"]["head"]}, base={pr["target"]["head"]}, '
                 f'base_branch={pr["target"]["branch"]}, state={pr["state"]}; expected_base={expected_base}')
-            # GitHub's synthetic pull ref can lag after a branch sync. Never
-            # substitute a same-named branch in the target repository for a fork.
-            if (attempt == 0 and head != pr['source']['head'] and pr['state'] == 'open'
-                    and self.repo.project.forge == 'github' and not pr.get('cross_project')
-                    and pr['source'].get('project') == self.repo.project.saved() and pr['source'].get('branch')):
-                retry_source = pr['source']
-                head_ref = 'refs/heads/' + retry_source['branch']
-                self.repo.git('check-ref-format', head_ref)
-                say(f'Retrying with the same-repository source branch {head_ref} and fresh PR metadata.')
+            if attempt == 0 and head != pr['source']['head']:
+                if retry_ref := forge_context.source_retry_ref(self.repo, pr):
+                    retry_source = pr['source']
+                    head_ref = retry_ref
+                    say(f'Retrying with the same-repository source branch {head_ref} and fresh PR metadata.')
         else:
             raise ApiError('snapshot_changed', 'Could not establish a consistent snapshot after retry. '
                            f'Fetched {head_ref} at {head}, PR head {pr["source"]["head"]}. '

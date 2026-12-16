@@ -88,6 +88,23 @@ def read_change(repository):
     return validate_change(repository.forge.change(repository))
 
 
+def source_retry_ref(repository, change):
+    """GitHub's pull ref can lag a sync. Never fetch a fork's branch from the target."""
+    source = change['source']
+    if (change.get('state') != 'open' or repository.project.forge != 'github'
+            or change.get('cross_project') or source.get('project') != repository.project.saved()
+            or not source.get('branch')):
+        return None
+    ref = 'refs/heads/' + source['branch']
+    repository.git('check-ref-format', ref)
+    return ref
+
+
+def source_still_matches(change, source):
+    """Confirm the PR is still open on the same repository, branch and commit."""
+    return change['state'] == 'open' and not change.get('cross_project') and change['source'] == source
+
+
 def read_context(repository, change, issues, reviews):
     validate_change(change)
     value, diagnostics = repository.forge.review_context(repository, change, issues, reviews)

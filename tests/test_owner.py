@@ -1143,6 +1143,43 @@ class OwnerTest(unittest.TestCase):
                 self.request("owner-refresh")
         self.assertEqual(self.request("owner-read"), before)
 
+    def test_owner_retries_stale_pull_ref_without_changing_the_expected_head(self):
+        self.git("update-ref", "refs/pull/7/head", self.base)
+        self.git("update-ref", "refs/heads/feature", self.head)
+        view = self.fix()
+        self.assertEqual(self.git("rev-parse", "HEAD", cwd=view["worktree"]), self.head)
+        self.assertEqual(view["batches"][-1]["remote_head"], self.head)
+        self.assertEqual(self.git("rev-parse", "refs/pull/7/head"), self.base)
+        self.assertFalse(self.posts)
+
+    def test_owner_rejects_source_changes_during_pull_ref_retry(self):
+        self.git("update-ref", "refs/pull/7/head", self.base)
+        self.git("update-ref", "refs/heads/feature", self.head)
+        session = OwnerSession({"session": self.path})
+        state = session.load()
+        for update in ({"headRefName": "renamed"}, {"headRefOid": self.base}, {"state": "CLOSED"},
+                       {"isCrossRepository": True}, {"headRepository": {"nameWithOwner": "fork/repo"}}):
+            with self.subTest(update=update), patch.dict(self.metadata, update), self.assertRaises(ApiError) as error:
+                owner_git.fetch_head(session, state)
+            self.assertEqual(error.exception.code, "stale_source")
+        self.git("update-ref", "refs/heads/feature", self.base)
+        with self.assertRaises(ApiError) as error:
+            self.fix()
+        self.assertEqual(error.exception.code, "stale_source")
+        self.assertFalse(self.request("owner-read")["worktree"])
+        self.assertFalse(self.calls)
+
+    def test_owner_never_retries_a_fork_against_the_local_project_branch(self):
+        self.git("update-ref", "refs/pull/7/head", self.base)
+        self.git("update-ref", "refs/heads/feature", self.head)
+        session = OwnerSession({"session": self.path})
+        state = session.load()
+        state["change"]["source"]["project"]["path"] = "fork/repo"
+        with patch.object(owner_git, "read_change") as read, self.assertRaises(ApiError) as error:
+            owner_git.fetch_head(session, state)
+        self.assertEqual(error.exception.code, "stale_source")
+        read.assert_not_called()
+
     def test_group_fix_combines_items_and_never_changes_real_index_or_head(self):
         view = self.fix()
         batch = view["batches"][-1]

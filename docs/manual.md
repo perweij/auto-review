@@ -1165,9 +1165,10 @@ outside the current state directory. Existing worktrees are never overwritten.
 
 Open PRs are checked against the current base branch. After a branch sync,
 GitHub's `refs/pull/<N>/head` can still point to the previous commit. For an
-open PR within the same repository, the reviewer retries once using the source
-branch. The source repository, branch and commit must still match fresh GitHub
-metadata. Fork reviews continue to use the pull ref.
+open PR within the same repository, Reviewer and Owner retry once using the
+source branch. The source repository, branch and commit must still match fresh
+GitHub metadata. Owner also requires the exact commit from its initial refresh.
+Fork reviews continue to use the pull ref.
 
 Closed or merged PRs use
 the base commit recorded in GitHub's PR metadata, so later changes to the base
