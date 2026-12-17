@@ -1,7 +1,7 @@
 ;;; magit-auto-review-issue-settings.el --- Provisional fix-issue choices -*- lexical-binding: t; -*-
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 ;;; Commentary:
-;; Keep per-issue edits local until explicitly starting a planning operation.
+;; Keep per-issue edits local until an explicit workflow action.
 ;;; Code:
 (require 'magit-auto-review-setup)
 
@@ -205,7 +205,7 @@ An unchanged saved workflow may reassess without invoking any models."
   (interactive)
   (setq magit-auto-review-issue-settings--kept
         (list :changes (magit-auto-review-issue-settings--diff) :auto magit-auto-review--setup-auto-models))
-  (message "Local choices retained. Use ? to review and start planning."))
+  (message "Local choices retained. Use ? to review and continue."))
 
 (transient-define-prefix magit-auto-review-issue-settings--menu ()
   "Choose issue settings. Only an explicit workflow action saves them."
@@ -233,7 +233,7 @@ An unchanged saved workflow may reassess without invoking any models."
     ("q" "Discard edits" transient-quit-one)]])
 
 (defun magit-auto-review-issue-settings--prepare (resolved)
-  "Prepare one draft for the issue summary, selectors and planning request."
+  "Prepare one draft for the issue summary, selectors and workflow request."
   (magit-auto-review--setup-exited)
   (setq magit-auto-review-issue-settings--view resolved
         magit-auto-review-issue-settings--draft (magit-auto-review-issue-settings--effective)

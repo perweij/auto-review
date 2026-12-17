@@ -139,6 +139,10 @@ with operation(dict(kind='issue-run', session=str(path), session_id=state['id'],
         try:
             self.assertEqual('ready', process.stdout.readline().strip())
             self.assertEqual('running', json.loads(self.cli('--json').stdout)['issues'][0]['group'])
+            live = self.detail(12)
+            self.assertEqual(json.loads((path / 'session.json').read_text())['operation_id'], live['operation_id'])
+            self.assertTrue(Path(live['log_path']).is_file())
+            self.assertEqual([], live['execution_actions'])
         finally:
             process.kill()
             process.wait(timeout=10)
@@ -180,13 +184,19 @@ with operation(dict(kind='issue-run', session=str(path), session_id=state['id'],
             self.assertEqual('partial', row['processing_coverage'])
             with patch('pr_review.operations.process_start', return_value='reused'):
                 self.assertEqual('Interrupted', self.rows()[0]['status'])
+                self.assertNotIn('operation_id', self.detail(1))
             self.save(2, operation_id=record['operation_id'])
-            self.assertEqual('Activity unverified', self.detail(2)['status'])
+            other = self.detail(2)
+            self.assertEqual('Activity unverified', other['status'])
+            self.assertNotIn('operation_id', other)
+            self.assertNotIn('log_path', other)
         trace['invocations'][-1].update(status='completed', seconds=101)
         atomic_json(path / 'execution-trace.json', trace)
         self.save(1, operation_id=record['operation_id'])
         self.assertEqual(200, self.detail(1)['processing_seconds'])
         self.assertEqual('Approve plan v2', self.detail(1)['status'])
+        self.assertNotIn('operation_id', self.detail(1))
+        self.assertEqual(record['log_path'], self.detail(1)['log_path'])
 
     def test_issue_run_registers_once_and_can_be_read_while_locked(self):
         from test_issues import facts
@@ -216,6 +226,7 @@ with operation(dict(kind='issue-run', session=str(path), session_id=state['id'],
         self.assertIn('issue-inbox', capabilities['features'])
         self.assertIn('issue-planning', capabilities['features'])
         self.assertIn('issue-evidence', capabilities['features'])
+        self.assertIn('issue-execution', capabilities['features'])
         for command in ('issue-discover', 'issue-status', 'issue-settings'):
             self.assertIn(command, capabilities['commands'])
             with self.assertRaises(ApiError):

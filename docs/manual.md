@@ -1352,9 +1352,11 @@ since merged.
 In the Emacs inbox, use `g` for the first page of open GitHub issues and
 `RET` on **Load more** for subsequent pages of 50. Use `? o` for a specific
 number, `? s` for model settings and `? p` to start or reassess a plan.
-Answer published questions in the GitHub discussion. You can continue a
-published plan from the same checkout with `fix-issue -i NUMBER --approve REVISION`
-after reviewing it. This can start implementation and publish changes.
+Answer published questions in the GitHub discussion. Review the published
+specification with `TAB` and use [`? a` to approve and implement](../emacs/README.md#approve-and-implement)
+or run `fix-issue -i NUMBER --approve REVISION` from the same checkout.
+Both can start implementation and publish changes. Use `? r` to resume
+stopped work and [`? w` to inspect uncertain writes](../emacs/README.md#recover-an-uncertain-write).
 
 The list uses recorded workflow decisions and progress. Running requires a
 matching live process and start identity. A saved running marker alone appears

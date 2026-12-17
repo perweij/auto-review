@@ -64,21 +64,25 @@ class Writes:
                                    exit_code=5, action=key, readback=observation)
                 self.confirm(key, action, observation)
 
-    def recover(self, retry_absent=None):
+    def recover(self, retry_absent=None, *, confirm_accepted=None, uncertain_only=False):
         """An explicit absence decision permits a later invocation to resend."""
         actions = self.state.get('actions', {})
-        if retry_absent is not None and retry_absent not in actions:
+        decision = retry_absent if retry_absent is not None else confirm_accepted
+        if decision is not None and decision not in actions:
             raise ApiError('invalid_request', 'Unknown publication action.')
-        selected = {retry_absent: actions[retry_absent]} if retry_absent is not None else {
-            k: a for k, a in actions.items() if 'body' in a or k == 'create-pr'}
+        selected = {decision: actions[decision]} if decision is not None else {
+            k: a for k, a in actions.items() if ('body' in a or k == 'create-pr')
+            and (not uncertain_only or a['status'] == 'submitting')}
         inspected = {}
         if selected:
             self.account_check()
         for key, action in selected.items():
             observation = self.readback(key, action, account_checked=True)
-            if retry_absent is not None:
+            if decision is not None:
                 if observation['outcome'] == 'accepted':
                     self.confirm(key, action, observation)
+                elif confirm_accepted is not None:
+                    raise ApiError('uncertain', 'The write could not be confirmed. Inspect GitHub again.')
                 elif observation['outcome'] == 'absent' and action['status'] == 'submitting' and not action.get('receipt'):
                     previous = copy.deepcopy({k: v for k, v in action.items() if k != 'history'})
                     action.setdefault('history', []).append({'decision': 'retry_absent', 'at': now(),

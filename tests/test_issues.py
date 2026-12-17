@@ -649,6 +649,44 @@ class QuestionPublicationRecoveryTest(unittest.TestCase):
         self.assertEqual(['questions:' + original], list(saved['actions']))
         self.assertEqual(self.remote[0], saved['actions']['questions:' + original]['receipt'])
 
+    def test_inbox_rechecks_absence_and_never_resumes_during_recovery(self):
+        self.store = False
+        self.assertEqual('uncertain', dispatch(self.req)['outcome'])
+        state = self.saved()
+        request = dict(self.req, command='issue-recover', expected_session=state['id'],
+                       expected_sequence=state['sequence'])
+        inspected = dispatch(request)
+        key, action = next(iter(inspected['actions'].items()))
+        self.assertEqual('absent', action['readback']['outcome'])
+        self.assertEqual(state, self.saved())
+        with self.assertRaises(ApiError):
+            dispatch(dict(request, confirm_accepted=key))
+        with self.assertRaises(ApiError):
+            dispatch(dict(request, retry_absent=key, expected_sequence=0))
+        self.assertEqual(state, self.saved())
+        with patch('pr_review.forge_github_issue_writes.pages', side_effect=ApiError('network', 'Offline')):
+            with self.assertRaises(ApiError):
+                dispatch(dict(request, retry_absent=key))
+        self.assertEqual(state, self.saved())
+        recovered = dispatch(dict(request, retry_absent=key))
+        self.assertEqual('pending', recovered['actions'][key]['status'])
+        with self.assertRaises(ApiError):
+            dispatch(dict(request, retry_absent=key))
+        self.assertEqual(1, self.posts)
+        self.assertEqual(1, self.assess.call_count)
+
+    def test_inbox_reconciles_accepted_write_after_lost_response(self):
+        self.assertEqual('uncertain', dispatch(self.req)['outcome'])
+        state = self.saved()
+        request = dict(self.req, command='issue-recover', expected_session=state['id'],
+                       expected_sequence=state['sequence'])
+        key, action = next(iter(dispatch(request)['actions'].items()))
+        self.assertEqual('accepted', action['readback']['outcome'])
+        result = dispatch(dict(request, confirm_accepted=key))
+        self.assertEqual('complete', result['actions'][key]['status'])
+        self.assertEqual(self.remote[0], self.saved()['actions'][key]['receipt'])
+        self.assertEqual(1, self.posts)
+
     def test_absent_plan_requires_explicit_recovery_then_resumes_same_revision(self):
         self.assessment.update(decision='plan', questions=[], plan='Implement behavior.', acceptance=['Correct output'])
         self.store = False

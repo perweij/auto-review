@@ -91,8 +91,7 @@ def disposition(state, operation, invocation, stage):
         return 'running', label, 'monitor'
     if operation == 'unknown' or (operation is None and invocation == 'running'):
         return 'attention', 'Activity unverified', 'inspect'
-    if any(a.get('status') == 'submitting' and ('body' in a or key == 'create-pr')
-           for key, a in state.get('actions', {}).items()):
+    if uncertain_writes(state):
         return 'attention', 'Uncertain write', 'inspect_writes'
     if operation in ('interrupted', 'cancelled', 'failed'):
         return 'attention', operation.capitalize(), 'inspect'
@@ -129,6 +128,45 @@ def load(path, project, common, number):
     return state
 
 
+def uncertain_writes(state):
+    return any(a.get('status') == 'submitting' and ('body' in a or key == 'create-pr')
+               for key, a in state.get('actions', {}).items())
+
+
+def execution_actions(state, plan):
+    """Local availability only. The coordinator rechecks the selected action under lock."""
+    error = state.get('error', {})
+    if uncertain_writes(state):
+        return ['inspect']
+    if not plan:
+        return []
+    if state['phase'] == 'waiting' and state.get('waiting') == 'approval' and plan['published']:
+        return ['approve']
+    if issue_settings.can_plan(state) or state['phase'] == 'complete':
+        return []
+    actions = ['resume']
+    if error.get('code') == 'review_conflict' or state.get('review_progress', {}).get('stop_reason') == 'review_conflict':
+        actions.append('adjudicate')
+    return actions
+
+
+def saved_plan(path, state):
+    plan = state.get('plan')
+    if not plan or not plan.get('body'):
+        return None
+    revision = plan['revision']
+    action = state.get('actions', {}).get(f'plan:{revision}', {})
+    document = plan['body']
+    record = state.get('specifications', {}).get(str(revision))
+    if (plan.get('digest') != specification.fingerprint(document)
+            or record and record.get('digest') != plan['digest']):
+        raise ApiError('specification_modified', 'The saved specification does not match its digest.')
+    if record:
+        document = specification.read(path / 'specifications' / f'revision-{revision}.md', record)
+    return dict(revision=revision, digest=plan['digest'], body=document,
+                published=bool(action.get('receipt') and action.get('status') == 'complete'))
+
+
 def read_issue(path, project, common, number, detail=False, include_evidence=False):
     state = load(path, project, common, number)
     operation = operation_status(path, state)
@@ -150,8 +188,16 @@ def read_issue(path, project, common, number, detail=False, include_evidence=Fal
                    pr_url=forge.url(project, state['pr']) if state.get('pr') else None,
                    worktree=state.get('worktree'), viewer=state.get('viewer'),
                    error=error.get('message'), usage=usage.summary(path))
-        row['can_plan'] = (operation not in ('running', 'unknown') and invocation.get('status') != 'running'
-                           and issue_settings.can_plan(state))
+        idle = operation not in ('running', 'unknown') and not (operation is None and invocation.get('status') == 'running')
+        row['can_plan'] = idle and issue_settings.can_plan(state)
+        if operation and operation != 'unknown':
+            log = state_root() / 'operations' / (state['operation_id'] + '.log')
+            if log.is_file() and not log.is_symlink():
+                row['log_path'] = str(log)
+            if operation == 'running':
+                row['operation_id'] = state['operation_id']
+        row['error_code'] = error.get('code')
+        row['has_owner'] = bool(state.get('owner'))
         row['body'] = (state.get('assessment_context') or {}).get('issue', {}).get('body')
         if state['phase'] == 'waiting' and state.get('waiting') == 'answers':
             assessment = state.get('assessment') or {}
@@ -165,26 +211,14 @@ def read_issue(path, project, common, number, detail=False, include_evidence=Fal
                     row['questions'] = assessment['questions']
             elif state.get('execution_blockers'):
                 row['questions'] = state['execution_blockers']
-        plan = state.get('plan')
         plan_status = None
-        if plan and plan.get('body'):
-            revision = plan['revision']
-            action = state.get('actions', {}).get('plan:' + str(revision), {})
-            document = plan['body']
-            record = state.get('specifications', {}).get(str(revision))
-            if (plan.get('digest') != specification.fingerprint(document)
-                    or record and record.get('digest') != plan['digest']):
-                row['plan_error'] = 'The saved specification does not match its digest.'
-                plan_status = 'stale'
-            else:
-                try:
-                    if record:
-                        document = specification.read(path / 'specifications' / f'revision-{revision}.md', record)
-                    row['plan'] = dict(revision=revision, body=document,
-                                       published=bool(action.get('receipt') and action.get('status') == 'complete'))
-                except ApiError as exc:
-                    row['plan_error'] = str(exc)
-                    plan_status = 'stale' if exc.code == 'specification_modified' else 'incomplete'
+        try:
+            if plan := saved_plan(path, state):
+                row['plan'] = plan
+        except ApiError as exc:
+            row['plan_error'] = str(exc)
+            plan_status = 'stale' if exc.code == 'specification_modified' else 'incomplete'
+        row['execution_actions'] = execution_actions(state, row.get('plan')) if idle else []
         if include_evidence:
             from . import issue_evidence
             row['reports'] = issue_evidence.reports(path, state, row['issue_url'])

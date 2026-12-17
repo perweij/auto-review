@@ -127,8 +127,51 @@ the detail buffer leaves planning running.
 If questions appear, answer on GitHub, then press `? p` to reassess.
 If a plan appears, inspect its exact specification, revision and publication
 status. Planning from Emacs stops before implementation even when an approval
-comment already exists. Use [`fix-issue`](../docs/manual.md#issue-fixing)
-for approval, implementation, execution resume or recovery.
+comment already exists.
+
+### Approve and implement
+
+Press `TAB` on **Specification** to read the published revision. You can
+also press `? a` while it is folded to open it. This first step only shows
+the document. With the specification expanded, press `? a` and confirm
+**Approve and implement**. This can publish an approval comment, run models,
+create commits, push changes and mark a PR ready for review.
+
+If another run changed the workflow, refresh with `g` and review the new
+state. If GitHub feedback leads to a replacement specification, the old
+confirmation cannot approve it.
+
+The `?` menu shows actions available for the selected workflow.
+
+- Use `l` to open the saved log and follow a live run. Use `c` to request
+  cancellation of a verified active operation. Closing the inbox, detail
+  buffer or log leaves the job running. Reopen the issue to monitor it again.
+- Use `v` for the PR on GitHub and `O` for its linked Owner toolkit.
+- Use `r` to resume after inspecting a stop or responding to feedback.
+  Resume can run models, publish comments, commit, push and mark the PR ready.
+  If the repair allowance is exhausted, use `? s r` to set a higher total,
+  keep it with `RET`, then use `? r`.
+- Use `j` after inspecting a review conflict to retry the saved adjudication
+  once. A changed candidate or discussion can require a normal resume first.
+
+Use the [CLI](../docs/manual.md#execution-settings-and-recovery) for assignment
+overrides, approval bypass, adoption of inspected workspace edits and
+regenerating individual stages. The inbox never selects those options.
+
+### Recover an uncertain write
+
+If a comment or PR creation might have reached GitHub, press `? w` to inspect
+the saved requests and check GitHub. Compare the displayed content with
+GitHub before pressing `RET` on a recovery button for **one** action.
+
+- **Record accepted write** checks GitHub again and records the receipt.
+- **Confirm absence for later retry** requires your confirmation and another
+  successful check that the write is absent. If the write has appeared in
+  the meantime, the backend records the receipt instead.
+
+Ambiguous or changed results cannot authorize a retry. Recovery sends no
+comment or PR and runs no models. Use `?` again to choose a separate
+planning, approval or resume action when ready.
 
 ### Inspect a stopped run
 
@@ -152,7 +195,7 @@ open the local Markdown file or a published GitHub comment.
 
 ### Choose issue settings
 
-Before planning, use `? s`. Select a numbered role to change its provider,
+Before planning, approval or resume, use `? s`. Select a numbered role to change its provider,
 model or effort. The menu shows how to enable a second reviewer or planning
 review and how to select a separate planning synthesis model. Use `-` in
 those roles to disable them or restore synthesis to the planner. You can
@@ -162,8 +205,11 @@ quota limits.
 For a new workflow, `e` and `x` preview the terminal Economical and Expensive
 presets in the draft, with the same version updates. Check the assignments,
 then press `RET` to keep edits
-in this buffer or `q` to discard them. Use `? p` to submit the choices.
-Saved workflows reuse their settings, including individual CLI overrides.
+in this buffer or `q` to discard them. The next confirmed workflow run
+submits the choices. Saved workflows reuse their settings, including
+individual CLI overrides. Changing implementation providers starts a fresh
+conversation with the retained work. Completed evidence keeps its original
+model attribution, and consumed time and repair cycles still count.
 
 The Issues, Reviewer and Owner model menus list only the newest version of
 each recognized family. For example, when Sol 6.1 and 6.2 are available,

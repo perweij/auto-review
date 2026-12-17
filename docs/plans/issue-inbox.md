@@ -17,8 +17,7 @@ or the workflow lock.
 ## 2. Finding issues, starting planning and selecting models
 
 Implemented in the [GitHub discovery and planning API](../api.md#github-issue-discovery-and-planning)
-and [Emacs issue inbox](../../emacs/README.md#issue-inbox). Approval, implementation
-and recovery still use the CLI.
+and [Emacs issue inbox](../../emacs/README.md#issue-inbox).
 
 Add **Open GitHub issues** below the existing sections. Give each issue
 one row, with the local workflow taking precedence. Keep a direct number
@@ -62,6 +61,9 @@ new, persistent, resolved, reopened and disputed findings. Distinguish stale
 and incomplete evidence. Include links to available execution reports.
 
 ## 4. Approval, execution and recovery
+
+Implemented in the [guarded issue workflow API](../api.md#guarded-issue-actions)
+and [Emacs issue actions](../../emacs/README.md#approve-and-implement).
 
 Offer **Approve and implement** after displaying the exact published revision.
 Explain that approval can trigger commits, pushes and PR readiness. Check

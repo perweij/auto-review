@@ -453,6 +453,11 @@ class Workflow:
             # A matching approval can already exist on GitHub. Planning never consumes it.
             state.update(phase='waiting', waiting='approval')
             return False
+        if ('expected_session' in self.request and
+                (self.request.get('expected_revision'), self.request.get('expected_digest')) !=
+                (state['plan']['revision'], state['plan']['digest'])):
+            # Live reassessment may have published a replacement during this invocation.
+            raise ApiError('stale_approval', 'The specification changed. Review the new published revision.')
         if self.request.get('approve') is not None:
             if self.request['approve'] != state['plan']['revision']:
                 raise ApiError('stale_approval', 'Approve the current published revision.')
@@ -1158,16 +1163,57 @@ class Workflow:
         return self.result('ready')
 
 
+def check_inbox_request(flow):
+    """Bind the displayed action to a local snapshot under the coordinator lock."""
+    request, state = flow.request, flow.state
+    if request.get('plan_only') and request.get('expected_session') == 'new':
+        if flow.file.exists():
+            raise ApiError('stale_revision', 'This issue already has a workflow. Open its current status.')
+        return
+    if (flow.new_session or state.get('kind') != 'issue' or request.get('expected_session') != state['id']
+            or type(request.get('expected_sequence')) is not int or request['expected_sequence'] != state['sequence']
+            or state['issue'] != request['issue'] or state['repository'] != flow.repo.identity):
+        raise ApiError('stale_revision', 'Workflow changed. Reload the issue before continuing.')
+    if request.get('plan_only'):
+        if not issue_settings.can_plan(state):
+            raise ApiError('stale_revision', 'Planning state changed. Reload the issue before continuing.')
+        return
+    if request['command'] == 'issue-recover':
+        key = request.get('retry_absent') or request.get('confirm_accepted')
+        action = state.get('actions', {}).get(key, {})
+        if key and (action.get('status') != 'submitting' or ('body' not in action and key != 'create-pr')):
+            raise ApiError('stale_revision', 'This write is no longer uncertain. Inspect again.')
+        return
+    plan = issue_inbox.saved_plan(flow.path, state)
+    if (not plan or type(request.get('expected_revision')) is not int
+            or request['expected_revision'] != plan['revision'] or request.get('expected_digest') != plan['digest']
+            or (request.get('approve') and request['approve'] != plan['revision'])):
+        raise ApiError('stale_approval', 'Reload the issue and inspect the current specification.')
+    action = ('approve' if request.get('approve') else
+              'adjudicate' if request.get('retry_review_adjudication') else 'resume')
+    if action not in issue_inbox.execution_actions(state, plan):
+        raise ApiError('stale_revision', 'This action is unavailable. Reload the issue before continuing.')
+
+
 def dispatch(request):
     if 'plan_only' in request and type(request['plan_only']) is not bool:
         raise ApiError('invalid_request', 'plan_only must be a Boolean.')
-    if request.get('plan_only') or 'issue_options' in request:
+    guarded = request.get('plan_only') or any(k in request for k in (
+        'expected_session', 'expected_sequence', 'expected_revision', 'expected_digest', 'confirm_accepted'))
+    if guarded:
+        if (request['command'] not in ('issue-run', 'issue-recover') or not request.get('issue')
+                or any(request.get(k) for k in ('force', 'yolo', 'adopt', 'rerun_review', 'rerun_planning'))):
+            raise ApiError('invalid_request', 'Choose one guarded issue action without CLI overrides.')
+        actions = (request.get('plan_only'), request.get('approve'), request.get('retry_review_adjudication'),
+                   request['command'] == 'issue-recover')
+        if sum(map(bool, actions)) > 1:
+            raise ApiError('invalid_request', 'Choose only one of planning, approval, adjudication or write recovery.')
+    if 'confirm_accepted' in request and (request['command'] != 'issue-recover' or 'retry_absent' in request
+            or not isinstance(request['confirm_accepted'], str) or not request['confirm_accepted']):
+        raise ApiError('invalid_request', 'Confirm one accepted issue write by its action key.')
+    if (guarded and request['command'] == 'issue-run') or 'issue_options' in request:
         if request['command'] != 'issue-run':
             raise ApiError('invalid_request', 'Planning and model overrides require issue-run.')
-        if request.get('plan_only') and (not request.get('issue') or request.get('pr') or
-                any(request.get(k) for k in ('force', 'yolo', 'approve', 'adopt', 'rerun_review',
-                                             'rerun_planning', 'retry_review_adjudication'))):
-            raise ApiError('invalid_request', 'Planning requires one issue without execution or approval options.')
         options = issue_settings.options(request)
         request = dict(request, _cli_config=True)
         if 'max_repair_cycles' in options:
@@ -1194,23 +1240,24 @@ def dispatch(request):
     with locked(lock), ExitStack() as run:
         flow = Workflow(request, repo, facts)
         flow.eligibility = evaluate_eligibility({**facts, 'workflow': flow.state if flow.file.exists() else None}, EligibilityPolicy(request.get('force', False)))
-        if request.get('plan_only'):
-            expected = request.get('expected_session')
-            if expected == 'new':
-                if flow.file.exists():
-                    raise ApiError('stale_revision', 'This issue already has a workflow. Open its current status.')
-            elif (not expected or flow.new_session or expected != flow.state['id']
-                  or type(request.get('expected_sequence')) is not int
-                  or request['expected_sequence'] != flow.state['sequence']
-                  or not issue_settings.can_plan(flow.state)):
-                raise ApiError('stale_revision', 'Planning state changed. Reload the issue before continuing.')
-            if flow.eligibility['eligibility'] != 'eligible':
+        if guarded:
+            check_inbox_request(flow)
+            if request['command'] == 'issue-run' and flow.eligibility['eligibility'] != 'eligible':
                 return dict(outcome='ineligible', exit_code=3, eligibility=flow.eligibility)
         if request['command'] == 'issue-eligibility':
             return flow.eligibility
         if request['command'] == 'issue-read':
             return {**flow.state, 'session': str(flow.path), 'eligibility': flow.eligibility, 'usage': usage.summary(flow.path)}
         if request['command'] == 'issue-recover':
+            if guarded:
+                key = request.get('retry_absent') or request.get('confirm_accepted')
+                actions = flow.writes.recover(request.get('retry_absent'), confirm_accepted=request.get('confirm_accepted'),
+                                              uncertain_only=True)
+                if key and not issue_inbox.uncertain_writes(flow.state) and flow.state.get('error', {}).get('code') == 'uncertain':
+                    flow.state.pop('error')
+                    flow.save()
+                return dict(outcome='recovered' if key else 'inspected', actions=actions,
+                            session_id=flow.state['id'], sequence=flow.state['sequence'])
             actions = flow.writes.recover(request.get('retry_absent'))
             return flow.result('recovered' if request.get('retry_absent') else 'inspected',
                                next_action='retry', actions=actions)

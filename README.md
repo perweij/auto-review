@@ -203,9 +203,11 @@ Use `fix-issue --list` (optionally with `--json`) or the [Emacs issue
 inbox](emacs/README.md#issue-inbox) to see saved workflows for this checkout,
 including issues awaiting their first PR. Both read local state without contacting
 GitHub or resuming work. In the Emacs inbox, press `g` to fetch open GitHub
-issues, `RET` to inspect one, and `?` for planning and model settings.
-Planning can publish questions or a specification. It stops before approval
-and implementation.
+issues, `RET` to inspect one, and `?` for available workflow actions.
+Planning can publish questions or a specification. It stops before approval.
+After reading the published specification, use
+[Approve and implement](emacs/README.md#approve-and-implement) to start work.
+This can publish comments, commit, push and mark the PR ready for review.
 
 The approved plan is one Markdown specification document (outcome, scope, repository-grounded
 approach, acceptance scenarios and verification, plus interfaces, defaults, errors and decisions where

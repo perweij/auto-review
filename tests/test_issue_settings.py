@@ -2,6 +2,8 @@
 import copy
 from contextlib import redirect_stderr
 from io import StringIO
+from pathlib import Path
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -9,6 +11,7 @@ import test_issues
 import test_issue_engine
 from pr_review import issue_settings, owner_state
 from pr_review.common import ApiError, digest
+from pr_review.issue_harness import invoke as harness_invoke
 from pr_review.issues import Workflow, dispatch
 
 
@@ -83,6 +86,72 @@ class ResumeSettingsTest(unittest.TestCase):
         self.assertEqual('claude', data['batches'][0]['settings']['fix']['provider'])
         self.assertIn('claude', self.state()['resources']['providers'])
         self.assertEqual(1, len(self.t.assessments))
+
+    def inbox_request(self, action):
+        from pr_review.application import dispatch as application
+        view = application(dict(self.t.without_flags(), command='issue-status'))
+        self.assertIn(action, view['execution_actions'])
+        return dict(self.t.without_flags(), expected_session=view['session_id'], expected_sequence=view['sequence'],
+                    expected_revision=view['plan']['revision'], expected_digest=view['plan']['digest'])
+
+    def test_inbox_approval_and_provider_switch_resume_the_same_implementation(self):
+        self.assertEqual('approval', dispatch(self.request('--max-runtime', '2h'))['outcome'])
+        approve = dict(self.inbox_request('approve'), approve=1)
+        original = self.state()
+        for edit in (dict(expected_session='other'), dict(expected_sequence=0), dict(expected_revision=2),
+                     dict(expected_digest='changed'), dict(approve=2), dict(approve=None), dict(yolo=True)):
+            with self.subTest(edit=edit), self.assertRaises(ApiError):
+                dispatch(dict(approve, **edit))
+        self.assertEqual(original['sequence'], self.state()['sequence'])
+        choice = dict(provider='claude', model='sonnet', effort='high')
+        owner = owner_state.OwnerSession({'session': self.t.path})
+        # Stop at the provider boundary so both turns save real conversation identities.
+        def finish(argv, **kwargs):
+            self.assertIn('--session-id', argv)
+            self.assertNotIn('--resume', argv)
+            self.assertIn(b'previous_choice', kwargs['input_bytes'])
+            (Path(kwargs['cwd']) / 'source.txt').write_text('fixed\n')
+            value = dict(status='ready', summary='Continued work', checks=[], questions=[], findings=[], test_evidence=[])
+            return SimpleNamespace(returncode=0, events=[dict(type='result', subtype='success', structured_output=value)])
+
+        with patch('pr_review.issue_harness.invoke', harness_invoke), \
+                patch('pr_review.issue_harness.run', side_effect=ApiError('model_failed', 'Interrupted')) as run:
+            self.assertEqual('model_failed', dispatch(approve)['error']['code'])
+            before = owner.load()
+            paused = self.state()
+            with self.assertRaises(ApiError):
+                dispatch(approve)
+            resume = dict(self.inbox_request('resume'), issue_options=dict(fix=choice, max_repair_cycles=6))
+            run.side_effect = finish
+            result = dispatch(resume)
+            self.assertEqual(2, run.call_count)
+        self.assertEqual('ready', result['outcome'], result)
+        switched = owner.load()
+        active = switched['issue_harness_sessions'][switched['issue_harness_active_session']]
+        self.assertEqual(before['issue_harness_active_session'], active['handoff']['previous_session'])
+        self.assertEqual('codex', active['handoff']['previous_choice']['provider'])
+        self.assertEqual(choice, active['choice'])
+        after = self.state()
+        batch = switched['batches'][0]
+        self.assertEqual(before['batches'][0]['id'], batch['id'])
+        self.assertEqual(before['batches'][0]['attempts'][0], batch['attempts'][0])
+        self.assertEqual(6, batch['max_repair_cycles'])
+        self.assertEqual(choice, batch['settings']['fix'])
+        self.assertEqual(paused['approval']['digest'], after['approval']['digest'])
+        self.assertGreaterEqual(after['resources']['active_seconds'], paused['resources']['active_seconds'])
+        self.assertEqual('applied', after['settings_transitions'][-1]['status'])
+        self.assertEqual(1, len(self.t.assessments))
+
+    def test_inbox_approval_cannot_authorize_replacement_plan(self):
+        self.assertEqual('approval', dispatch(self.request())['outcome'])
+        approve = dict(self.inbox_request('approve'), approve=1)
+        self.t.f['issue']['body'] += ' New requirement'
+        with patch.object(Workflow, 'execute_approved', side_effect=AssertionError):
+            result = dispatch(approve)
+        self.assertEqual('stale_approval', result['error']['code'])
+        self.assertEqual(2, self.state()['plan']['revision'])
+        self.assertNotIn('approval', self.state())
+        self.assertNotIn('approve:1', self.state()['actions'])
 
     def test_planning_model_change_keeps_the_completed_approved_assessment(self):
         self.pause()

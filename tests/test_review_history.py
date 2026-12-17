@@ -962,6 +962,7 @@ class WorkflowStopTest(unittest.TestCase):
         self.assertEqual('new', evidence['findings'][0]['status'])
         self.assertEqual('review_conflict', stopped['error']['code'])
         self.assertEqual('inspect_review_conflict', view['next_action'])
+        self.assertEqual(['resume', 'adjudicate'], view['execution_actions'])
 
     def test_inbox_completed_review_matches_acceptance_artifact(self):
         from pr_review.application import dispatch
@@ -973,6 +974,25 @@ class WorkflowStopTest(unittest.TestCase):
         self.assertEqual('passed', evidence['assessment'])
         self.assertEqual(result['report_path'], view['reports'][0]['path'])
         self.assertIn('#issuecomment-', view['reports'][1]['url'])
+
+    def test_inbox_retries_only_the_saved_adjudication(self):
+        from pr_review.application import dispatch
+        self.assertEqual('approval', self.dispatch(self.t.terminal_request())['outcome'])
+        self.request = self.t.terminal_request('--approve', '1')
+        self.stop()
+        view = dispatch(dict(self.t.without_flags(), command='issue-status'))
+        request = dict(self.t.without_flags(), expected_session=view['session_id'], expected_sequence=view['sequence'],
+                       expected_revision=view['plan']['revision'], expected_digest=view['plan']['digest'],
+                       retry_review_adjudication=True)
+        with patch('pr_review.issue_harness.invoke', side_effect=AssertionError('implementation')), \
+                patch('pr_review.acceptance.review_issue', side_effect=AssertionError('review')), \
+                patch('pr_review.acceptance.adjudicate', side_effect=ApiError('model_failed', 'Interrupted')) as retry:
+            result = dispatch(request)
+        self.assertEqual('model_failed', result['error']['code'])
+        retry.assert_called_once()
+        self.assertEqual(0, result['repair_cycles_used'])
+        with self.assertRaises(ApiError):
+            dispatch(request)
 
     def test_changed_discussion_reaches_normal_reassessment_and_rejects_obsolete_retry(self):
         self.stop()

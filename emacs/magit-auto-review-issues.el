@@ -1,21 +1,33 @@
-;;; magit-auto-review-issues.el --- Issue inbox and planning -*- lexical-binding: t; -*-
+;;; magit-auto-review-issues.el --- Issue inbox and execution -*- lexical-binding: t; -*-
 
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 
 ;;; Commentary:
-;; Timers only read local data.  GitHub refresh and planning are explicit.
+;; Timers only read local data.  GitHub and workflow actions are explicit.
 
 ;;; Code:
 (require 'magit-auto-review)
 (require 'magit-auto-review-issue-settings)
+(declare-function magit-auto-review-owner-open "magit-auto-review-owner" (directory number &optional repository forge))
 
 (defvar-local magit-auto-review-issues--view nil)
 (defvar-local magit-auto-review-issues--notice nil)
 (defvar-local magit-auto-review-issues--inbox nil)
-(defvar-local magit-auto-review-issues--running nil)
+(defvar-local magit-auto-review-issues--running nil
+  "Pending marker or started event for a workflow launched from this buffer.")
+(defvar-local magit-auto-review-issues--writes nil)
 
 (defun magit-auto-review-issues--enabled ()
   (member "issue-planning" (alist-get 'features magit-auto-review--capabilities)))
+
+(defun magit-auto-review-issues--execution ()
+  (and magit-auto-review-issues--number
+       (member "issue-execution" (alist-get 'features magit-auto-review--capabilities))))
+
+(defun magit-auto-review-issues--available (action)
+  (and (magit-auto-review-issues--execution)
+       (not magit-auto-review-issues--running)
+       (member action (alist-get 'execution_actions magit-auto-review-issues--view))))
 
 (defvar-local magit-auto-review-issues--number nil)
 (defvar-local magit-auto-review-issues--timer nil)
@@ -202,6 +214,46 @@
                 (magit-insert-heading "  Load more…")))))))
     (or current first)))
 
+(defun magit-auto-review-issues--insert-writes ()
+  (magit-insert-section (issue-writes)
+    (magit-insert-heading "Uncertain writes · GitHub inspection")
+    (dolist (entry magit-auto-review-issues--writes)
+      (let* ((key (symbol-name (car entry)))
+             (action (cdr entry))
+             (payload (or (alist-get 'payload (alist-get 'operation action)) (alist-get 'payload action)))
+             (readback (alist-get 'readback action))
+             (outcome (alist-get 'outcome readback))
+             (absent (equal outcome "absent")))
+        (insert (format "  %s · %s · %d matches\n" key outcome (length (alist-get 'matches readback))))
+        (when (equal key "create-pr")
+          (insert (format "  %s · %s → %s\n" (alist-get 'title payload)
+                          (alist-get 'head payload) (alist-get 'base payload))))
+        (insert (or (alist-get 'body payload) (alist-get 'body action) "") "\n")
+        (if (and (equal (alist-get 'status action) "submitting")
+                 (or (equal outcome "accepted") (and absent (not (alist-get 'receipt action)))))
+            (insert-text-button
+             (if absent "Confirm absence for later retry" "Record accepted write")
+             'follow-link t 'action (lambda (_) (magit-auto-review-issues--recover key absent)))
+          (insert "Inspect GitHub before proceeding. No retry is available."))
+        (insert "\n\n")))))
+
+(defun magit-auto-review-issues--guidance (row)
+  (let ((command (format "fix-issue -i %d -R %s" magit-auto-review-issues--number magit-auto-review--repository)))
+    (pcase (alist-get 'error_code row)
+      ("repair_limit" "Increase the repair allowance with ? s r, keep it with RET, then resume.")
+      ("resource_limit" "Review runtime and quota limits with ? s before resuming.")
+      ("review_conflict" "Inspect the disputed findings. Use ? j to retry adjudication once.")
+      ((or "worktree_changed" "interrupted_task")
+       (concat "Inspect the worktree first. To adopt and reverify changes in the CLI, run " command " --adopt"))
+      ("review_incomplete"
+       (concat "Resume unfinished checks with ? r. To regenerate synthesis explicitly, run "
+               command " --rerun-review synthesis"))
+      ("trust_required" (concat "Inspect the agent configuration and trust prompt in the CLI with " command))
+      ("uncertain" (if (magit-auto-review-issues--available "inspect")
+                       "Use ? w to check GitHub before recovering a write."
+                     (concat "Check the PR on GitHub. Inspect comment and PR creation history with "
+                             command " --inspect-writes"))))))
+
 (defun magit-auto-review-issues--detail (row)
   (magit-insert-section (issue-detail magit-auto-review-issues--number)
     (magit-insert-heading (format "#%d  %s" magit-auto-review-issues--number
@@ -214,6 +266,7 @@
             "g refresh local state · TAB fold · q return\n\n")
     (when magit-auto-review-issues--notice
       (insert (propertize magit-auto-review-issues--notice 'face 'warning) "\n\n"))
+    (when magit-auto-review-issues--writes (magit-auto-review-issues--insert-writes))
     (when-let* ((questions (alist-get 'questions row)))
       (magit-insert-section (issue-questions)
         (magit-insert-heading "Questions · answer on GitHub")
@@ -231,6 +284,9 @@
         (insert body "\n\n")))
     (when-let* ((error (alist-get 'error row)))
       (unless (equal error magit-auto-review-issues--notice) (insert error "\n\n")))
+    (when-let* (((magit-auto-review-issues--execution))
+                (guidance (magit-auto-review-issues--guidance row)))
+      (insert guidance "\n\n"))
     (magit-insert-section (issue-workflow)
       (magit-insert-heading "Workflow")
       (dolist (field '((next_action . "Next action") (stage . "Last observed stage")
@@ -286,7 +342,7 @@
          (inhibit-read-only t) position)
     (unless (and (equal (alist-get 'session_id result) (alist-get 'session_id magit-auto-review-issues--view))
                  (equal (alist-get 'sequence result) (alist-get 'sequence magit-auto-review-issues--view)))
-      (setq magit-auto-review-issue-settings--kept nil))
+      (setq magit-auto-review-issue-settings--kept nil magit-auto-review-issues--writes nil))
     (setq magit-auto-review-issues--pending nil magit-auto-review-issues--view result)
     (unless magit-auto-review-issues--running (setq header-line-format nil))
     (erase-buffer)
@@ -436,74 +492,202 @@
                      " "))
         (alist-get 'outcome result))))
 
-(defun magit-auto-review-issues--plan ()
-  "Confirm a planning-only run for the displayed workflow revision."
-  (interactive)
-  (unless (and (magit-auto-review-issues--plannable)
+(defun magit-auto-review-issues--action-request (command)
+  `((command . ,command) (cwd . ,default-directory) (repository . ,magit-auto-review--repository)
+    (forge . "github") (issue . ,magit-auto-review-issues--number)
+    (expected_session . ,(or (alist-get 'session_id magit-auto-review-issues--view) "new"))
+    (expected_sequence . ,(alist-get 'sequence magit-auto-review-issues--view))))
+
+(defun magit-auto-review-issues--launch (request label)
+  "Run REQUEST in a worker independent of the detail and inbox buffers."
+  (when magit-auto-review-issues--running (user-error "An issue operation is already running"))
+  (let ((origin (current-buffer))
+        (inbox magit-auto-review-issues--inbox)
+        (number magit-auto-review-issues--number)
+        (worker (generate-new-buffer " *fix-issue*")))
+    (setq magit-auto-review-issues--running '((type . "pending")) magit-auto-review-issues--notice nil
+          magit-auto-review-issues--writes nil header-line-format (concat " " label "…"))
+    (cl-labels
+        ((finish (notice &optional result)
+           (when (buffer-live-p origin)
+             (with-current-buffer origin
+               (setq magit-auto-review-issues--running nil
+                     magit-auto-review-issues--notice notice
+                     magit-auto-review-issues--pending nil)
+               (if (and (equal (alist-get 'outcome result) "inspected")
+                        (magit-auto-review-issues--same-version result))
+                   (progn
+                     (setq magit-auto-review-issues--writes (alist-get 'actions result))
+                     (magit-auto-review-issues--accept magit-auto-review-issues--view)
+                     (goto-char (point-min)))
+                 (magit-auto-review-issues--update origin))))
+           (magit-auto-review-issues--update inbox)
+           (when notice (message "Issue #%s · %s" number notice))
+           (kill-buffer worker)))
+      (with-current-buffer worker
+        (condition-case err
+            (magit-auto-review--async
+             request
+             (lambda (event)
+               (when (equal (alist-get 'type event) "started")
+                 (when (buffer-live-p origin)
+                   (with-current-buffer origin (setq magit-auto-review-issues--running event)))
+                 (run-at-time 0.5 nil #'magit-auto-review-issues--update origin)
+                 (run-at-time 0.5 nil #'magit-auto-review-issues--update inbox))
+               (when (and (buffer-live-p origin) (alist-get 'message event))
+                 (with-current-buffer origin
+                   (setq header-line-format
+                         (list " " label " · " (truncate-string-to-width
+                                                 (car (split-string (alist-get 'message event) "\n")) 100))))))
+             (lambda (result)
+               (finish (cond ((or (alist-get 'error result) (equal (alist-get 'outcome result) "ineligible"))
+                              (magit-auto-review-issues--outcome result))
+                             ((equal (alist-get 'outcome result) "recovered")
+                              (if (equal (alist-get 'status (cdar (alist-get 'actions result))) "pending")
+                                  "Absence confirmed. Use ? to retry in a separate run."
+                                "GitHub receipt recorded. Use ? to continue separately.")))
+                       result))
+             (lambda (failure) (finish (magit-auto-review--error-message failure))))
+          (error (finish (error-message-string err))))))))
+
+(defun magit-auto-review-issues--recover (&optional key absent)
+  "Inspect uncertain writes or confirm one inspected KEY."
+  (unless (magit-auto-review-issues--available "inspect")
+    (user-error "Refresh before inspecting uncertain writes"))
+  (let ((request (magit-auto-review-issues--action-request "issue-recover")))
+    (when key
+      (unless (assq (intern key) magit-auto-review-issues--writes)
+        (user-error "Inspect this write again with ? w"))
+      (push (cons (if absent 'retry_absent 'confirm_accepted) key) request))
+    (when (or (not key)
+              (yes-or-no-p
+               (format (if absent
+                           "Confirm %s on #%d was absent and allow a later retry after a fresh GitHub check? "
+                         "Recheck GitHub and record the receipt for %s on #%d? ")
+                       key magit-auto-review-issues--number)))
+      (magit-auto-review-issues--launch request "Checking GitHub writes"))))
+
+(defun magit-auto-review-issues--configurable ()
+  (or (magit-auto-review-issues--plannable)
+      (magit-auto-review-issues--available "approve")
+      (magit-auto-review-issues--available "resume")))
+
+(defun magit-auto-review-issues--plan-section ()
+  (magit-get-section `((issue-plan . ,(alist-get 'revision (alist-get 'plan magit-auto-review-issues--view)))
+                       (issue-detail . ,magit-auto-review-issues--number))))
+
+(defun magit-auto-review-issues--run (action)
+  "Confirm ACTION for the displayed workflow and settings."
+  (unless (and (if (eq action 'plan) (magit-auto-review-issues--plannable)
+                 (magit-auto-review-issues--available (symbol-name action)))
                magit-auto-review-issue-settings--view
                (magit-auto-review-issues--same-version magit-auto-review-issue-settings--view))
-    (user-error "Use ? to check the current issue and its planning settings"))
+    (user-error "Use ? to check the current workflow and settings"))
   (when-let* ((problem (magit-auto-review-issue-settings--problem)))
     (user-error "%s" problem))
-  (let* ((view magit-auto-review-issues--view)
-         (number magit-auto-review-issues--number)
-         (repository magit-auto-review--repository)
-         (origin (current-buffer))
-         (inbox magit-auto-review-issues--inbox)
-         (request (append
-                   `((command . "issue-run") (cwd . ,default-directory) (repository . ,repository)
-                     (forge . "github") (issue . ,number) (plan_only . t)
-                     (expected_session . ,(or (alist-get 'session_id view) "new"))
-                     (expected_sequence . ,(alist-get 'sequence view)))
-                   (magit-auto-review-issue-settings--options))))
-    (when (yes-or-no-p (format "Run planning models and post comments on %s#%d? " repository number))
-      (setq magit-auto-review-issues--running t magit-auto-review-issues--notice nil
-            header-line-format " Checking eligibility…")
-      ;; Keep processing and the inbox callback alive even after the detail buffer closes.
-      (let ((worker (generate-new-buffer " *fix-issue planning*")))
-        (cl-labels
-            ((finish (notice)
-               (when (buffer-live-p origin)
-                 (with-current-buffer origin
-                   (setq magit-auto-review-issues--running nil
-                         magit-auto-review-issues--notice notice
-                         magit-auto-review-issues--pending nil)
-                   (magit-auto-review-issues--update origin)))
-               (magit-auto-review-issues--update inbox)
-               (when notice (message "Issue #%s · %s" number notice))
-               (kill-buffer worker)))
-          (with-current-buffer worker
-            (condition-case err
-                (magit-auto-review--async
-                 request
-                 (lambda (event)
-                   (when (equal (alist-get 'type event) "started")
-                     (run-at-time 0.5 nil #'magit-auto-review-issues--update origin)
-                     (run-at-time 0.5 nil #'magit-auto-review-issues--update inbox))
-                   (when (and (buffer-live-p origin) (alist-get 'message event))
-                     (with-current-buffer origin
-                       (setq header-line-format
-                             (list " Planning · " (truncate-string-to-width
-                                                    (car (split-string (alist-get 'message event) "\n")) 100))))))
-                 (lambda (result)
-                   (finish (when (or (alist-get 'error result) (equal (alist-get 'outcome result) "ineligible"))
-                             (magit-auto-review-issues--outcome result))))
-                 (lambda (failure) (finish (magit-auto-review--error-message failure))))
-              (error (finish (error-message-string err))))))))))
+  (let* ((plan (alist-get 'plan magit-auto-review-issues--view))
+         (revision (alist-get 'revision plan))
+         (request (append (magit-auto-review-issues--action-request "issue-run")
+                          (magit-auto-review-issue-settings--options)))
+         (label (pcase action
+                  ('plan "Run planning models and post comments")
+                  ('approve (format "Approve specification v%d and implement" revision))
+                  ('adjudicate "Retry the saved adjudication once")
+                  ('resume "Resume the saved workflow"))))
+    (if (eq action 'plan)
+        (push '(plan_only . t) request)
+      (unless (and revision (alist-get 'digest plan))
+        (user-error "Refresh to inspect the saved specification"))
+      (push (cons 'expected_revision revision) request)
+      (push (cons 'expected_digest (alist-get 'digest plan)) request)
+      (pcase action
+        ('approve
+         (unless (and (eq t (alist-get 'published plan))
+                      (not (invisible-p (oref (magit-auto-review-issues--plan-section) content))))
+           (user-error "Expand and review the published specification before approval"))
+         (push (cons 'approve revision) request))
+        ('adjudicate (push '(retry_review_adjudication . t) request))))
+    (when (yes-or-no-p
+           (format "%s on %s#%d? %s" label magit-auto-review--repository magit-auto-review-issues--number
+                   (if (eq action 'plan) ""
+                     "This can run models, publish comments, commit, push and mark the PR ready for review. ")))
+      (magit-auto-review-issues--launch request label))))
+
+(defun magit-auto-review-issues--plan ()
+  (interactive)
+  (magit-auto-review-issues--run 'plan))
+
+(defun magit-auto-review-issues--approve ()
+  (interactive)
+  (let ((section (magit-auto-review-issues--plan-section)))
+    (if (oref section hidden)
+        (progn
+          (magit-section-show section)
+          (goto-char (oref section start))
+          (message "Review this published specification, then use ? a to approve and implement"))
+      (magit-auto-review-issues--run 'approve))))
+
+(defun magit-auto-review-issues--operation-field (field)
+  (when (magit-auto-review-issues--execution)
+    (alist-get field (or magit-auto-review-issues--running magit-auto-review-issues--view))))
+
+(defun magit-auto-review-issues--log ()
+  (interactive)
+  (let ((path (magit-auto-review-issues--operation-field 'log_path))
+        (live (magit-auto-review-issues--operation-field 'operation_id)))
+    (unless (and path (file-name-absolute-p path) (not (file-remote-p path)) (file-regular-p path))
+      (user-error "Issue log unavailable"))
+    (let ((enable-local-variables nil) (enable-local-eval nil))
+      (view-file-other-window path))
+    (goto-char (point-max))
+    (when live (auto-revert-tail-mode 1))))
+
+(defun magit-auto-review-issues--cancel ()
+  (interactive)
+  (when-let* ((id (magit-auto-review-issues--operation-field 'operation_id))
+              ((yes-or-no-p (format "Stop the active workflow for #%d and retain saved work? "
+                                    magit-auto-review-issues--number))))
+    (let ((result (magit-auto-review--call `((command . "cancel") (operation_id . ,id)))))
+      (message "%s" (or (alist-get 'reason result) "Cancellation requested"))
+      (magit-auto-review-issues--update (current-buffer)))))
 
 (transient-define-prefix magit-auto-review-issues--menu ()
   "Actions for this issue."
   :refresh-suffixes t
   [:description (lambda ()
-                  (if (magit-auto-review-issues--plannable)
+                  (if (magit-auto-review-issues--configurable)
                       (magit-auto-review-issue-settings--summary)
                     "Issue actions"))
    ("p" (lambda () (if (alist-get 'session_id magit-auto-review-issues--view)
                        "Reassess after GitHub feedback" "Start planning"))
     magit-auto-review-issues--plan :if magit-auto-review-issues--plannable
     :inapt-if magit-auto-review-issue-settings--problem)
+   ("a" (lambda () (if (oref (magit-auto-review-issues--plan-section) hidden)
+                       "Review published specification" "Approve and implement"))
+    magit-auto-review-issues--approve :if (lambda () (magit-auto-review-issues--available "approve")))
+   ("r" "Resume workflow" (lambda () (interactive) (magit-auto-review-issues--run 'resume))
+    :if (lambda () (magit-auto-review-issues--available "resume")))
+   ("j" "Retry adjudication once" (lambda () (interactive) (magit-auto-review-issues--run 'adjudicate))
+    :if (lambda () (magit-auto-review-issues--available "adjudicate")))
    ("s" "Settings" (lambda () (interactive) (transient-setup 'magit-auto-review-issue-settings--menu))
-    :if magit-auto-review-issues--plannable :transient t)
+    :if magit-auto-review-issues--configurable :transient t)
+   ("w" "Inspect uncertain writes on GitHub" (lambda () (interactive) (magit-auto-review-issues--recover))
+    :if (lambda () (magit-auto-review-issues--available "inspect")))
+   ("l" "View progress log" magit-auto-review-issues--log
+    :if (lambda () (magit-auto-review-issues--operation-field 'log_path)))
+   ("c" "Cancel running workflow" magit-auto-review-issues--cancel
+    :if (lambda () (magit-auto-review-issues--operation-field 'operation_id)))
+   ("O" "Open Owner"
+    (lambda () (interactive)
+      (require 'magit-auto-review-owner)
+      (magit-auto-review-owner-open default-directory (alist-get 'pr magit-auto-review-issues--view)
+                                    magit-auto-review--repository "github"))
+    :if (lambda () (and (magit-auto-review-issues--execution)
+                        (eq t (alist-get 'has_owner magit-auto-review-issues--view))
+                        (alist-get 'pr magit-auto-review-issues--view))))
+   ("v" "View PR on GitHub"
+    (lambda () (interactive) (browse-url (alist-get 'pr_url magit-auto-review-issues--view)))
+    :if (lambda () (and (magit-auto-review-issues--execution) (alist-get 'pr_url magit-auto-review-issues--view))))
    ("b" "Open discussion on GitHub"
     (lambda () (interactive) (browse-url (alist-get 'issue_url magit-auto-review-issues--view)))
     :if (lambda () magit-auto-review-issues--number))
@@ -516,7 +700,7 @@
   (unless (magit-auto-review-issues--enabled) (user-error "Update the backend for issue planning"))
   (when (and (not magit-auto-review-issues--number) (magit-section-value-if 'issue-task))
     (magit-auto-review-issues-open))
-  (when (magit-auto-review-issues--plannable)
+  (when (magit-auto-review-issues--configurable)
     (let ((resolved (magit-auto-review--call
                      `((command . "issue-settings") (cwd . ,default-directory)
                        (repository . ,magit-auto-review--repository) (issue . ,magit-auto-review-issues--number)))))

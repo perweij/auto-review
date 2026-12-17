@@ -1050,7 +1050,7 @@ Older backends can ignore unknown `issue-run` fields.
   including `body`, `author`, `updated_at` and `issue_url`. With `lookup: true`,
   a number outside the saved workflows and current pages gets a single
   GitHub lookup. A saved workflow can include `can_plan`, `questions`, and
-  `plan` with `revision`, verified `body` and a receipt-based `published` flag,
+  `plan` with `revision`, verified `body`, `digest` and a receipt-based `published` flag,
   or `plan_error` if verification failed.
 - Discovery serializes remote requests per host. A failed request preserves
   the last successful cache. `rate_limited` includes `retry_at` in Unix
@@ -1080,6 +1080,45 @@ choices with ordered IDs `reviewer-1` and `reviewer-2`. Other fields are
 `max_weekly_quota_use` (percentages greater than zero through 100).
 Null removes a runtime or quota limit. Planning choices persist across
 the approval wait, including the repair allowance for the first batch.
+
+### Guarded issue actions
+
+GitHub advertises `issue-execution`. A saved `issue-status` row includes
+`execution_actions`, `has_owner` and `error_code`. The available actions are
+advisory. For an operation bound to this workflow, the row can also include a
+local `log_path`. Only a verified running process has an `operation_id` for
+`cancel`. The `started` event from `issue-run` identifies that same operation,
+including any nested Owner work.
+
+Use the same `cwd`, `repository` and `issue` with `expected_session` set to
+the displayed `session_id` and `expected_sequence` to the integer `sequence`.
+The coordinator checks the version under lock before making changes.
+For `issue-run`, also send `expected_revision` and `expected_digest` from
+the displayed `plan`. These requests use the same settings resolution as
+`issue-settings`, including optional `issue_options`. They retain live
+eligibility, account, worktree and publication checks.
+
+| Available action | Request |
+|---|---|
+| `approve` | After displaying the published specification and confirming execution, send `issue-run` with `approve` equal to its revision. |
+| `resume` | Confirm execution and send `issue-run` without approval or retry flags. |
+| `adjudicate` | Send `issue-run` with `retry_review_adjudication: true` to retry the saved conflict once. |
+| `inspect` | Send `issue-recover` with the session and sequence to inspect uncertain comments and PR creation. |
+
+Reload `issue-status` after a stale request. Reassessment during a guarded run
+can publish a new specification. The run stops before approving or executing
+that replacement. Force, approval bypass, adoption and stage regeneration
+are unavailable through these guarded actions.
+
+Guarded `issue-recover` inspection returns `outcome: "inspected"`, `session_id`,
+`sequence` and `actions` keyed by the submitting write. Each includes its
+saved intent and fresh `readback`. Inspection leaves the workflow unchanged.
+After confirmation, send the same version with **one** `retry_absent` key
+for an absent write or `confirm_accepted` key for an accepted one. The
+backend checks the selected action again. Only `retry_absent` can reset an
+absent submission without a receipt to pending. Either request records a
+confirmed receipt if found. Reload after `outcome: "recovered"` and require
+a separate explicit workflow action to continue.
 
 ### Issue workflow services
 
