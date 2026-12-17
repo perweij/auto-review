@@ -9,6 +9,7 @@
 ;;; Code:
 (require 'magit-auto-review)
 
+(declare-function magit-auto-review-issues "magit-auto-review-issues" ())
 (declare-function magit-auto-review-run "magit-auto-review-setup" ())
 (declare-function magit-auto-review-owner-setup "magit-auto-review-owner" ())
 
@@ -26,6 +27,7 @@
                        ("RET" . magit-auto-review-pulls-open)
                        ("R" . magit-auto-review-pulls-run)
                        ("o" . magit-auto-review-pulls-number)
+                       ("I" . magit-auto-review-issues)
                        ("M" . magit-auto-review-select-toolkit)
                        ("q" . quit-window)))
       (define-key map (kbd (car binding)) (cdr binding)))
@@ -54,7 +56,7 @@
       (magit-insert-heading (format "Pull requests · %s · %s"
                                    (or magit-auto-review--repository "Choose a repository with g")
                                    (capitalize (or (alist-get 'toolkit magit-auto-review--pulls) "reviewer"))))
-      (insert "g refresh from GitHub · RET open · R configure · M toolkit · o open by number\n")
+      (insert "g refresh from GitHub · RET open · R configure · M toolkit · I issues · o open by number\n")
       (insert (if checked (format "GitHub list last checked %s; showing saved data.\n\n" checked)
                 "GitHub list not checked. Press g to discover open pull requests.\n\n"))
       (dolist (open '(t nil))

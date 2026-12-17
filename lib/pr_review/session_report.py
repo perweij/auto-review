@@ -58,6 +58,14 @@ def recorded_seconds(record):
     return None
 
 
+def processing_time(invocations):
+    # Serialized monotonic durations exclude waits and count parallel work once.
+    durations = [s for row in invocations if (s := recorded_seconds(row)) is not None]
+    if not durations:
+        return None, 'unknown'
+    return sum(durations), 'partial' if len(durations) < len(invocations) else 'complete'
+
+
 def activity_minutes(rows, unit=''):
     known = [r['seconds'] for r in rows if r.get('duration_known', True)]
     if not known:
@@ -330,14 +338,10 @@ def report_data(trace, calls, *, outcome='unknown', shared_ledger=False):
             token_status='reported' if call.get('usage') is not None else 'unknown'))
     if not shared_ledger and set(calls) - claimed:
         coverage = 'partial'  # No inference from unmatched usage to missing stages.
-    # Invocations are serialized. Their monotonic durations count overlapping
-    # reviewers once and exclude waits between invocations.
-    durations = []
     for invocation in trace['invocations']:
         seconds = recorded_seconds(invocation)
         if seconds is None:
             continue
-        durations.append(seconds)
         activities = [r for r in rows if r['invocation'] == invocation['id']]
         if any(not r['duration_known'] for r in activities):
             continue
@@ -348,12 +352,12 @@ def report_data(trace, calls, *, outcome='unknown', shared_ledger=False):
             rows.append(dict(id='overhead-' + invocation['id'], role='Orchestration overhead', category='Other', stage=False,
                 status=invocation['status'], seconds=overhead, duration_known=True, invocation=invocation['id'], tokens=None, token_status='not_applicable',
                 provider='controller', model='none', effort='none'))
-    processing_coverage = 'unknown' if not durations else 'partial' if len(durations) < len(trace['invocations']) else 'complete'
+    processing_seconds, processing_coverage = processing_time(trace['invocations'])
     if processing_coverage != 'complete':
         coverage = 'partial'
     observed_calls = [calls[key] for key in claimed if key in calls]
     return dict(version=2, outcome=trace.get('outcome', outcome), activities=rows, transitions=trace['transitions'],
-                processing_seconds=sum(durations) if durations else None, processing_coverage=processing_coverage,
+                processing_seconds=processing_seconds, processing_coverage=processing_coverage,
                 coverage=coverage, waiting_seconds=trace.get('waiting_seconds'),
                 reported_calls=sum(c.get('usage') is not None for c in observed_calls), total_calls=len(claimed),
                 token_partial=any(c.get('coverage') != 'reported' for c in observed_calls),

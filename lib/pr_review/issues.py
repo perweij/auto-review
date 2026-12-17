@@ -1,12 +1,12 @@
 """Issue coordination around a persistent implementation harness and guarded publication."""
 import copy
-from contextlib import nullcontext
+from contextlib import ExitStack, nullcontext
 import json
 from pathlib import Path
 import re
 import uuid
 
-from . import usage
+from . import issue_inbox, operations, usage
 from .common import ApiError, atomic_json, command, digest, git, locked, now, read_json, state_root
 from .repository import Repository, normalize_remote, repository_name
 from . import settings, owner_state, owner_git, owner_fixes, owner_import, owner_publication, owner_completion, issue_harness
@@ -154,7 +154,7 @@ class Workflow:
     def __init__(self, request, repo, facts):
         self.request, self.repo = request, repo
         number = facts['issue']['number']
-        self.path = state_root() / 'issues-v1' / digest([repo.project.storage_key, str(repo.common)])[:32] / f'issue-{number}'
+        self.path = issue_inbox.directory(state_root(), repo.project, str(repo.common)) / f'issue-{number}'
         self.file = self.path / 'session.json'
         self.state = read_json(self.file)
         self.new_session = not self.state
@@ -1170,7 +1170,7 @@ def dispatch(request):
     if not facts.get('issue'):
         return {'outcome': 'ineligible', 'exit_code': 3, 'eligibility': evaluate_eligibility(facts)}
     lock = repo.common / 'fix-issue-locks' / (digest([repo.identity, facts['issue']['number']]) + '.lock')
-    with locked(lock):
+    with locked(lock), ExitStack() as run:
         flow = Workflow(request, repo, facts)
         flow.eligibility = evaluate_eligibility({**facts, 'workflow': flow.state if flow.file.exists() else None}, EligibilityPolicy(request.get('force', False)))
         if request['command'] == 'issue-eligibility':
@@ -1182,8 +1182,18 @@ def dispatch(request):
             return flow.result('recovered' if request.get('retry_absent') else 'inspected',
                                next_action='retry', actions=actions)
         from . import session_trace
+        try:
+            record = run.enter_context(operations.operation(dict(
+                kind='issue-run', session=str(flow.path), session_id=flow.state['id'],
+                common=str(repo.common), forge_project=repo.project.saved(), issue=flow.state['issue'])))
+            flow.state['operation_id'] = record['operation_id']
+        except ApiError as exc:
+            if exc.code != 'ownership_unavailable':
+                raise
+            # Planning also works on hosts without Linux process identities.
+            flow.state.pop('operation_id', None)
+        flow.save()
         if flow.new_session:
-            flow.save()
             session_trace.initialize(flow.path, flow.state['id'])
         if 'session_report' in request:
             if type(request['session_report']) is not bool:
@@ -1201,7 +1211,9 @@ def dispatch(request):
             issue_resources.validate(request)
             review_history.controls(request)
             from . import session_trace
-            with session_trace.operation(flow.path, flow.state.get('execution_trace_version') == 2, flow.state['id']), usage.operation(flow.path, legacy=flow.file.exists()):
+            with session_trace.operation(flow.path, flow.state.get('execution_trace_version') == 2,
+                                         flow.state['id'], operation_id=flow.state.get('operation_id')), \
+                    usage.operation(flow.path, legacy=flow.file.exists()):
                 if request.get('rerun_planning') or request.get('rerun_review'):
                     session_trace.decision('rerun_requested', sources=[flow.state.get('trace_assessment')],
                         summary=', '.join(request.get('rerun_planning', []) + request.get('rerun_review', [])), key=now())

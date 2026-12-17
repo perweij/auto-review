@@ -14,6 +14,7 @@ from . import cli_settings
 def parser():
     result = cli_settings.Parser(prog='fix-issue', description='Plan GitHub issues and delegate approved implementation to a coding harness.')
     target = result.add_mutually_exclusive_group(required=False)
+    target.add_argument('--list', action='store_true', help='list saved issue workflows locally without contacting GitHub')
     target.add_argument('-i', '--issue', type=int)
     target.add_argument('-p', '--pr', type=int)
     result.add_argument('--forge', default=None, help='forge implementation (default: github)')
@@ -48,9 +49,56 @@ def parser():
     return result
 
 
+def list_issues(args):
+    try:
+        result = dispatch(dict(command='issue-discover', forge=args['forge'], repository=args['repository']))
+        if not result['repository']:
+            raise ApiError('invalid_request', 'Choose a GitHub repository with -R. ' + ', '.join(result['repositories']))
+    except ApiError as exc:
+        if args['json']:
+            print(json.dumps(dict(outcome='failed', reason_code=exc.code, error=str(exc))))
+        else:
+            print('Error: ' + str(exc), file=sys.stderr)
+        return 1
+    if args['json']:
+        print(json.dumps(result))
+        return 0
+    print(result['repository'])
+    if not result['issues']:
+        print('No saved issue workflows.')
+    headings = {'attention': 'Needs your attention', 'running': 'Running',
+                'ready': 'Ready for review', 'complete': 'Completed'}
+    previous = None
+    for row in result['issues']:
+        if row['group'] != previous:
+            previous = row['group']
+            print('\n' + headings[previous])
+        fields = [f"#{row['issue']}", ' '.join(row['title'].split()), row['status']]
+        if row.get('max_repair_cycles'):
+            fields.append(f"repairs {row['repair_cycles_used']}/{row['max_repair_cycles']}")
+        if row.get('pr'):
+            fields.append(f"PR #{row['pr']}")
+        seconds = row.get('processing_seconds')
+        if seconds is not None:
+            minutes = int(seconds) // 60
+            fields.append(f"{minutes // 60}h {minutes % 60:02}m" +
+                          (' (partial)' if row['processing_coverage'] == 'partial' else ''))
+        else:
+            fields.append('time unknown')
+        print('  ' + ' · '.join(fields))
+    return 0
+
+
 def main(argv=None):
     os.umask(0o077)
-    args = vars(parser().parse_args(argv))
+    cli = parser()
+    args = vars(cli.parse_args(argv))
+    if args.pop('list'):
+        defaults = vars(cli.parse_args([]))
+        if any(key not in ('forge', 'repository', 'json') and (key not in defaults or value != defaults[key])
+               for key, value in args.items()):
+            cli.error('--list accepts only --repo, --forge and --json')
+        return list_issues(args)
     if args.get('report_session'):
         from .session_report import generate
         try:

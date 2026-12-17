@@ -113,7 +113,8 @@ def operation(owner=None):
             if kind == 'progress':
                 output.write('[' + fields.get('stream', 'stdout') + '] ' + fields.get('message', '') + '\n')
                 output.flush()
-            if downstream:
+            # Nested Owner work keeps its own log, but callers track the whole issue run.
+            if downstream and not (kind == 'started' and record.get('kind') == 'issue-run'):
                 downstream(kind, **fields)
         try:
             with cancellation_scope():

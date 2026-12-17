@@ -59,7 +59,7 @@ def save(context):
 
 
 @contextmanager
-def operation(root, enabled, identity=None):
+def operation(root, enabled, identity=None, *, operation_id=None):
     if not enabled:
         yield
         return
@@ -90,6 +90,8 @@ def operation(root, enabled, identity=None):
     token = _current.set(context)
     active_token = _active.set(None)
     started = time.monotonic()
+    if operation_id:
+        entry.update(operation_id=operation_id, started_monotonic=started)
     save(context)
     try:
         yield
@@ -102,6 +104,15 @@ def operation(root, enabled, identity=None):
         save(context)
         _active.reset(active_token)
         _current.reset(token)
+
+
+def review_progress(used, limit):
+    """Expose the current batch allowance while the coordinator waits for Owner."""
+    context = _current.get()
+    if context is not None:
+        entry = context['data']['invocations'][-1]
+        entry.update(repair_cycles_used=used, max_repair_cycles=limit)
+        save(context)
 
 
 def reference(artifact):

@@ -21,7 +21,7 @@ def dispatch(request):
     forge = request_forge(request)
     operation = request.get("command")
     capability = ("report-publication" if operation == "review-publish-report" else
-                  "issues" if operation in ("issue-run", "issue-recover") else
+                  "issues" if operation in ("issue-run", "issue-recover", "issue-discover", "issue-status") else
                   "owner" if operation in ("owner-publish-report", "owner-publish", "owner-prepare", "owner-recover", "owner-thread-state", "owner-fix", "owner-refresh", "thread-state") else
                   "publication" if operation in ("publish", "prepare", "resolve", "automatic-review") else "review")
     if forge == 'gitlab' and (str(operation).startswith('issue-') or operation in ('thread-state', 'followup', 'pull-requests', 'adapt', 'verify-suggestions')):
@@ -33,6 +33,9 @@ def dispatch(request):
     if operation == "checkout":
         from .checkouts import lookup
         return lookup(request)
+    if operation in ("issue-discover", "issue-status"):
+        from .issue_inbox import dispatch as inbox_dispatch
+        return inbox_dispatch(request)
     if operation in ("issue-run", "issue-read", "issue-eligibility", "issue-recover"):
         from .issues import dispatch as issue_dispatch
         return issue_dispatch(request)

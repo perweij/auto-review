@@ -477,9 +477,12 @@ def execute(session, state, batch, remote):
         for i in session.items(state, batch['items']) if i['kind'] != 'issue_plan']
     implementation_feedback = feedback
     from .owner_fixes import check_fresh
+    from . import session_trace
     while True:
         check_fresh(session, state, batch)
         session.save(state)
+        if review_history.enabled(batch):
+            session_trace.review_progress(len(review_history.ledger(batch)['cycles']), batch['max_repair_cycles'])
         if batch.get('harness_phase') not in ('review', 'adjudication', 'review_decision'):
             before = batch['checkpoint']['tree']
             guidance = issue_supervision.guidance(session, state, batch, approved)
@@ -503,7 +506,6 @@ def execute(session, state, batch, remote):
                 batch['harness_unchanged'] = unchanged
                 if unchanged >= 3:
                     raise ApiError('automation_failed', 'Implementation repeatedly returned without a candidate or source progress.', summary=candidate['summary'])
-                from . import session_trace
                 batch['trace_next'] = session_trace.decision('continue_implementation', sources=[batch.get('trace_candidate')], summary=candidate['summary'])
                 implementation_feedback = feedback + ['Continue the approved implementation to a complete candidate; own testing and debugging.']
                 continue
@@ -550,7 +552,6 @@ def execute(session, state, batch, remote):
             review = acceptance.project_issue(value)
         else:
             result, review = acceptance.review_issue(session, state, batch, approved)
-        from . import session_trace
         acceptance_trace = (session_trace.marked('acceptance_result') if adjudication_only else None) or session_trace.reference(result.artifact)
         if acceptance_trace:
             batch['trace_acceptance'] = acceptance_trace

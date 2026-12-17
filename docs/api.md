@@ -971,6 +971,32 @@ draft lock. Promotion waits for an in-progress save before switching the pointer
 CLI explicit external resume is an internal capability and is never accepted from
 an API request field; protocol sessions remain restricted to the state directory.
 
+### Local issue inbox
+
+GitHub advertises the `issue-inbox` feature. Both commands use `cwd` and optional
+`repository`, scope results to the project and Git common directory, and read
+local files without taking workflow locks, fetching refs or contacting GitHub.
+
+- `issue-discover` returns `repository` and `issues`. When no single project can
+  be selected, `repository` is null, `issues` is empty, and `repositories` lists
+  the choices. Retry with an explicit project.
+- `issue-status` takes a positive integer `issue`. It returns one row with
+  `repository`, `session_id`, `sequence`, `viewer`, `issue_url`, `pr_url`, `worktree`,
+  the last error message and a `usage` summary. Missing or invalid workflows
+  return `invalid_session`.
+
+Rows include `issue`, `title`, `group`, human-readable `status` and advisory
+`next_action`. Groups are ordered `attention`, `running`, `ready`, `complete`,
+then sorted by descending issue number within each group. Unreadable records
+have only these fields. Other rows include `pr`, `phase`, last observed `stage`,
+`repair_cycles_used`, `max_repair_cycles`, `processing_seconds` and
+`processing_coverage` (`complete`, `partial` or `unknown`). Unavailable values
+are null. These snapshots grant no permission to run, approve or recover work.
+
+An `issue-run` started event identifies the enclosing operation for planning and
+execution, including nested Owner work. The inbox verifies its session binding
+and process start identity. A running trace alone cannot establish liveness.
+
 ### Issue workflow services
 
 The shared application dispatcher also accepts `issue-eligibility`, `issue-read`,

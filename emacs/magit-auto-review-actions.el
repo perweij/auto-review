@@ -11,6 +11,7 @@
 (require 'magit-auto-review-setup)
 (require 'magit-auto-review-conversations)
 (require 'magit-auto-review-pulls)
+(require 'magit-auto-review-issues)
 
 (declare-function magit-auto-review-owner-show-import "magit-auto-review-owner" (result directory))
 
@@ -1038,6 +1039,8 @@
   (unless (ignore-errors (transient-get-suffix 'forge-topic-menu "V"))
     (transient-append-suffix 'forge-topic-menu "/r" '("V" "Auto-review" magit-auto-review))))
 (with-eval-after-load 'magit
+  (unless (ignore-errors (transient-get-suffix 'magit-dispatch "C-c i"))
+    (transient-append-suffix 'magit-dispatch "!" '("C-c i" "Issue inbox" magit-auto-review-issues)))
   (unless (ignore-errors (transient-get-suffix 'magit-dispatch "C-c r"))
     (transient-append-suffix 'magit-dispatch "!" '("C-c r" "Auto-review" magit-auto-review))))
 

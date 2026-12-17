@@ -40,17 +40,7 @@ def manifests(common):
             continue
 
 
-def resolve(request):
-    from .forge import capabilities
-    cwd = request.get('cwd', '.')
-    common = git(['rev-parse', '--path-format=absolute', '--git-common-dir'], cwd=cwd).stdout.strip()
-    explicit = request.get('forge')
-    adapter(explicit)
-    if request.get('pr') is not None:
-        project, number = target(request['pr'], request.get('repository'), explicit)
-    else:
-        project = project_for(request['repository'], explicit) if request.get('repository') else None
-        number = None
+def remote_projects(cwd, explicit):
     remotes = set()
     from .repository import normalize_remote
     for line in git(['config', '--get-regexp', r'^remote\..*\.url$'], cwd=cwd, check=False).stdout.splitlines():
@@ -64,6 +54,21 @@ def resolve(request):
             continue
         if not explicit or candidate.forge == explicit:
             remotes.add(candidate)
+    return remotes
+
+
+def resolve(request):
+    from .forge import capabilities
+    cwd = request.get('cwd', '.')
+    common = git(['rev-parse', '--path-format=absolute', '--git-common-dir'], cwd=cwd).stdout.strip()
+    explicit = request.get('forge')
+    adapter(explicit)
+    if request.get('pr') is not None:
+        project, number = target(request['pr'], request.get('repository'), explicit)
+    else:
+        project = project_for(request['repository'], explicit) if request.get('repository') else None
+        number = None
+    remotes = remote_projects(cwd, explicit)
     saved = {}
     for file, value, candidate in manifests(common):
         if not explicit or candidate.forge == explicit:

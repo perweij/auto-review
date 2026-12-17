@@ -1317,7 +1317,7 @@ version-1 runs remain readable but require a new run for discussion-aware public
 ## Issue fixing
 
 `bin/fix-issue` automates planning, implementation, pushes, and subsequent review
-fixes. Its invocation authorizes these GitHub writes. It uses the existing Owner
+fixes. Running an issue or PR target authorizes these GitHub writes. It uses the existing Owner
 fix engine, and the shared review engine for acceptance review of the finished candidate.
 Emacs Owner commands retain
 their explicit publication behavior.
@@ -1333,6 +1333,30 @@ fix-issue -p 456
 Install the entry point alongside `pr-review` (keep `bin`, `lib`, and `prompts`
 together), or symlink `bin/fix-issue` into your PATH. Python and provider
 requirements are the same as for `pr-review`.
+
+### Local workflow status
+
+```sh
+fix-issue --list
+fix-issue --list -R github.com/org/repo --json
+```
+
+List saved workflows grouped by what needs attention, running work, ready PRs,
+and completed work. The same information is available in the
+[Emacs issue inbox](../emacs/README.md#issue-inbox). Linked worktrees share
+an inbox. Separate clones have their own. Use `-R` to select a project when
+more than one matches. The list includes local workflows before PR creation.
+It does not query GitHub for open issues or check whether a PR has since merged.
+
+The list uses recorded workflow decisions and progress. Running requires a
+matching live process and start identity. A saved running marker alone appears
+as unverified. A lost process or interrupted invocation needs inspection before
+resuming. A damaged workflow is listed separately so other rows remain usable.
+
+Time is active processing time, counting parallel reviews once and excluding
+pauses between runs. The current invocation contributes live monotonic elapsed
+time when its identity can be verified. Partial totals omit unmeasured
+invocations. Older workflows without measurements show unknown time.
 
 ### Eligibility and planning
 

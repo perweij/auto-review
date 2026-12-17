@@ -193,10 +193,16 @@ See the [API reference](docs/api.md#usage-reporting) for coverage and details.
 persistent Codex or Claude Code session, with guarded commits, pushes and review:
 
 ```sh
+bin/fix-issue --list
 bin/fix-issue -i 123
 bin/fix-issue -i 123 --approve 1
 bin/fix-issue -p 456
 ```
+
+Use `fix-issue --list` (optionally with `--json`) or the [Emacs issue
+inbox](emacs/README.md#issue-inbox) to see saved workflows for this checkout,
+including issues awaiting their first PR. Both read local state without contacting
+GitHub or resuming work.
 
 The approved plan is one Markdown specification document (outcome, scope, repository-grounded
 approach, acceptance scenarios and verification, plus interfaces, defaults, errors and decisions where

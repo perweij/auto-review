@@ -85,6 +85,32 @@ does not copy tokens into authinfo or change credential storage. Existing `gh`,
 Claude, and Codex credentials/environment remain under the caller's control.
 Model CLI programs are required only for an explicit model operation.
 
+## Issue inbox
+
+Run `M-x magit-auto-review-issues`, press `I` in the GitHub PR list, or use
+`C-c i` in Magit dispatch. The inbox leaves your Reviewer/Owner preference alone.
+Choose the repository if the checkout has several GitHub projects.
+
+The inbox shows saved `fix-issue` workflows, including ones started from a
+terminal. Issues needing your attention appear first, followed by running work,
+PRs ready for review, and a folded group of completed workflows.
+
+- `RET` opens the selected issue's status, next action, account, links, worktree
+  and recorded model usage in a separate buffer. Press `RET` on the worktree
+  path to open it in Dired.
+- `TAB` folds or expands a section. `q` returns to the previous buffer.
+- `g` reloads local state. A visible buffer with running work checks for updates
+  every 10 seconds. Use `g` to discover work started after an idle inbox opened.
+
+**Model usage** groups calls by role, provider, model and effort. Rows follow
+the first recorded call for each combination. A later repair using the same
+settings adds to the original row. Parallel calls can appear in either order.
+
+The inbox is read-only. Continue to start, approve and resume work with
+[`fix-issue`](../docs/manual.md#issue-fixing). Neither opening nor refreshing
+the inbox contacts GitHub. See [local workflow status](../docs/manual.md#local-workflow-status)
+for timing and liveness details.
+
 ## Discuss a finding
 
 Press `E` on a finding to explain it, or `C-u E` to ask a specific question first.
