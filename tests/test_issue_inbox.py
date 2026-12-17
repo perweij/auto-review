@@ -215,6 +215,7 @@ with operation(dict(kind='issue-run', session=str(path), session_id=state['id'],
         capabilities = dispatch({'command': 'capabilities'})
         self.assertIn('issue-inbox', capabilities['features'])
         self.assertIn('issue-planning', capabilities['features'])
+        self.assertIn('issue-evidence', capabilities['features'])
         for command in ('issue-discover', 'issue-status', 'issue-settings'):
             self.assertIn(command, capabilities['commands'])
             with self.assertRaises(ApiError):
@@ -361,3 +362,28 @@ with operation(dict(kind='issue-run', session=str(path), session_id=state['id'],
         state['actions']['questions:new'].update(status='complete', receipt={'id': 42})
         self.save(12, **state)
         self.assertEqual(['Current question?'], self.detail(12)['questions'])
+
+    def test_evidence_is_opt_in_for_one_issue_only(self):
+        self.save(12, owner='missing')
+        self.save(13, owner='unrelated')
+        request = dict(self.request, include_evidence=True)
+        with patch('pr_review.issue_evidence.inspect', return_value=dict(status='incomplete')) as inspect:
+            self.rows()
+            self.assertNotIn('review_evidence', self.detail(12))
+            with self.assertRaises(ApiError):
+                dispatch(request)
+            self.assertFalse(inspect.called)
+            view = dispatch(dict(request, command='issue-status', issue=12))
+            self.assertEqual('incomplete', view['review_evidence']['status'])
+            self.assertEqual(1, inspect.call_count)
+            self.assertEqual(12, inspect.call_args.args[0]['issue'])
+
+    def test_missing_and_modified_specifications_have_distinct_review_statuses(self):
+        plan = dict(revision=2, body='Approved', digest=digest('Approved'))
+        path = self.save(12, owner='unused', plan=plan, specifications={'2': plan})
+        request = dict(self.request, command='issue-status', include_evidence=True, issue=12)
+        with patch('pr_review.issue_evidence.inspect', side_effect=AssertionError):
+            self.assertEqual('incomplete', dispatch(request)['review_evidence']['status'])
+            (path / 'specifications').mkdir()
+            (path / 'specifications' / 'revision-2.md').write_text('Edited')
+            self.assertEqual('stale', dispatch(request)['review_evidence']['status'])

@@ -52,7 +52,8 @@ def issue_review_from(report):
                                             for f in findings]
         artifact = session.path / 'mock-acceptance' / (digest([value, key]) + '.json')
         write_json(artifact, value)
-        candidate = {'tree': batch['checkpoint']['tree'], 'sha': batch['checkpoint']['tree']}
+        candidate = {'tree': batch['checkpoint']['tree'], 'sha': batch['checkpoint']['tree'],
+                     'baseline': batch['baseline']}
         record = review_history.ingest(batch, value, frozen, candidate, artifact, key)
         batch['review_round'] = record['id']
         session.save(state)

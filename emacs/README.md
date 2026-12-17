@@ -130,6 +130,26 @@ status. Planning from Emacs stops before implementation even when an approval
 comment already exists. Use [`fix-issue`](../docs/manual.md#issue-fixing)
 for approval, implementation, execution resume or recovery.
 
+### Inspect a stopped run
+
+Press `RET` on a saved issue and look under **Acceptance review**. The heading
+shows the last recorded assessment and review round when available. **Current**
+means the evidence matches the saved specification, Owner batch and candidate.
+A current review can still request changes. **Incomplete** explains what is
+missing and shows any confirmed findings. **Stale** means the records disagree,
+so the buffer hides the findings. Refresh with `g` after a terminal run stops.
+
+Disputed findings appear first, followed by open and closed findings. Press
+`TAB` on a finding such as **R2** to follow the same concern across rounds.
+You can compare the original evidence with later observations and read why
+reviewers or an adjudicator kept, closed or reopened it. Expand **Repair cycles**
+to see which findings each repair targeted and how much of the allowance it used.
+
+The latest **Verification gaps** show the failed checks, reasons and suggested
+manual commands. Earlier gaps start folded. The buffer never runs these commands.
+Under **Workflow**, press `RET` on an available **Execution report** link to
+open the local Markdown file or a published GitHub comment.
+
 ### Choose issue settings
 
 Before planning, use `? s`. Select a numbered role to change its provider,

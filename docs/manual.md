@@ -1361,6 +1361,11 @@ matching live process and start identity. A saved running marker alone appears
 as unverified. A lost process or interrupted invocation needs inspection before
 resuming. A damaged workflow is listed separately so other rows remain usable.
 
+In Emacs, open a saved issue with `RET` to
+[inspect a stopped run](../emacs/README.md#inspect-a-stopped-run).
+The detail buffer shows recorded acceptance findings, repair history,
+verification gaps and available execution reports without resuming work.
+
 Time is active processing time, counting parallel reviews once and excluding
 pauses between runs. The current invocation contributes live monotonic elapsed
 time when its identity can be verified. Partial totals omit unmeasured

@@ -621,6 +621,8 @@ class Workflow:
                 state['worktree'] = latest.get('worktree')
                 current = next((b for b in reversed(latest['batches']) if b['items'] == keys), None)
                 if current and review_history.enabled(current):
+                    from .issue_evidence import binding
+                    state['review_binding'] = binding(current, state['plan'])
                     state['review_progress'] = {
                         'stage': 'complete' if execution_complete(current) else current.get('harness_phase', 'implementation'),
                         'implementation_turn': sum(a.get('kind') == 'issue_harness' for a in current['attempts']),

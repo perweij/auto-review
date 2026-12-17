@@ -998,6 +998,43 @@ An `issue-run` started event identifies the enclosing operation for planning and
 execution, including nested Owner work. The inbox verifies its session binding
 and process start identity. A running trace alone cannot establish liveness.
 
+### Issue review evidence
+
+When GitHub advertises `issue-evidence`, pass `"include_evidence": true` to
+`issue-status` for one selected issue. This Boolean defaults to false. Discovery
+and settings previews never load the review history. Reading evidence uses
+local snapshots and does not resume a run, spend a repair cycle or call a provider.
+
+Saved workflows return `reports`, a list of existing local report paths
+(`path`) and published issue comment links (`url`) from completed write receipts.
+For a linked Owner workflow outside the running group, `review_evidence` includes
+`status` and an optional `reason`.
+
+- `current` means the saved review matches the workflow, approved specification,
+  Owner batch, candidate and acceptance artifact. It says nothing about new edits
+  in the worktree or on GitHub. See `assessment` for the review outcome.
+- `incomplete` covers missing records, unfinished verification and unresolved
+  adjudication. Confirmed findings can still appear for an unfinished review.
+  Older workflows without a recorded batch ID require a single issue batch
+  containing the approved issue item.
+- `stale` indicates conflicting records. The response omits findings whenever
+  the backend cannot establish which review belongs to this issue.
+
+A matched review includes `batch`, specification `revision`, candidate commit
+`candidate`, `tree`, `rounds`, `assessment`, `summary`, `max_repair_cycles` and
+three lists.
+
+- `findings` gives each concern a stable `id` within the batch, `title`, `status`
+  (`new`, `persistent`, `reopened`, `resolved` or `rejected`), a `disputed` flag
+  and chronological `events`. An `observation` includes the round's original
+  finding fields, tree and cycle. A `disposition` or `adjudication` gives the
+  result, reason and evidence. Each event identifies its one-based `round`.
+- `cycles` lists each consumed repair with its `id`, `status` and stable
+  `blockers` IDs, including repairs still awaiting verification.
+- `verification_gaps` lists the `round`, `category`, `command`, `reason` and
+  `manual_command` for each recorded blocker. Compare `round` with `rounds`
+  to distinguish earlier gaps from the latest ones.
+
 ### GitHub issue discovery and planning
 
 Require the GitHub `issue-planning` feature before using these extensions.

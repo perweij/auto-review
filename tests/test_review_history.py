@@ -948,6 +948,32 @@ class WorkflowStopTest(unittest.TestCase):
             self.assertIn(fragment, status)
         self.assertEqual(before['worktree'], after['worktree'])
 
+    def test_inbox_inspects_the_stopped_batch_without_resuming_or_charging(self):
+        from pr_review.application import dispatch
+        stopped = self.stop()
+        request = dict(self.t.without_flags(), command='issue-status', include_evidence=True)
+        with patch('pr_review.models.discover', side_effect=AssertionError), \
+                patch('pr_review.issues.collect_eligibility_facts', side_effect=AssertionError):
+            view = dispatch(request)
+        evidence = view['review_evidence']
+        self.assertEqual('incomplete', evidence['status'], evidence)
+        self.assertEqual('R1', evidence['findings'][0]['id'])
+        self.assertTrue(evidence['findings'][0]['disputed'])
+        self.assertEqual('new', evidence['findings'][0]['status'])
+        self.assertEqual('review_conflict', stopped['error']['code'])
+        self.assertEqual('inspect_review_conflict', view['next_action'])
+
+    def test_inbox_completed_review_matches_acceptance_artifact(self):
+        from pr_review.application import dispatch
+        result = self.dispatch(dict(self.request, session_report=True))
+        self.assertEqual(0, result['exit_code'], result)
+        view = dispatch(dict(self.t.without_flags(), command='issue-status', include_evidence=True))
+        evidence = view['review_evidence']
+        self.assertEqual('current', evidence['status'], evidence)
+        self.assertEqual('passed', evidence['assessment'])
+        self.assertEqual(result['report_path'], view['reports'][0]['path'])
+        self.assertIn('#issuecomment-', view['reports'][1]['url'])
+
     def test_changed_discussion_reaches_normal_reassessment_and_rejects_obsolete_retry(self):
         self.stop()
         self.t.f['issue']['body'] += '\nNew acceptance requirement'

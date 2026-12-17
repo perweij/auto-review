@@ -268,7 +268,8 @@ def capabilities(kind=None, toolkit=None):
         from .owner import COMMANDS
         commands += sync_commands
         features += ['branch-sync', 'followup', 'review-status', 'pull-requests', 'toolkits', 'owner',
-                     'suggested-changes', 'issue-workflow', 'issue-inbox', 'issue-planning', 'replies', 'thread-state', 'verdicts']
+                     'suggested-changes', 'issue-workflow', 'issue-inbox', 'issue-planning', 'issue-evidence',
+                     'replies', 'thread-state', 'verdicts']
         commands += ['pull-requests', 'verify-suggestions', 'adapt', 'thread-state', 'followup',
                      'issue-run', 'issue-read', 'issue-eligibility', 'issue-recover', 'issue-discover', 'issue-status', 'issue-settings', *COMMANDS]
     return dict(protocol=1, features=features, commands=commands,

@@ -50,6 +50,10 @@ link to GitHub before starting work.
 
 ## 3. Understanding a stopped run
 
+Implemented in the [issue review evidence API](../api.md#issue-review-evidence)
+and the [Emacs issue detail buffer](../../emacs/README.md#inspect-a-stopped-run).
+Inspection is read-only and uses the existing section controls.
+
 Load evidence only for the selected workflow. Match its exact Owner batch,
 specification and candidate before presenting findings. Use stable IDs from
 the review ledger to show original evidence, subsequent observations,

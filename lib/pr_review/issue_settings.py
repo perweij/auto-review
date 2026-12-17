@@ -215,22 +215,29 @@ def options(request):
     return value
 
 
-def preview(request, state):
-    """Resolve the same named defaults, inheritance and overrides as issue-run."""
-    from . import cli_settings, owner_state, settings
+def linked_owner(state):
+    """Read the attached Owner snapshot without opening a session or taking locks."""
+    from . import owner_state
     from .common import read_json
     from .forge import restore
     from pathlib import Path
-    owner = None
-    if state.get('owner'):
-        path = Path(state['owner']).resolve()
-        if not path.is_relative_to(owner_state.root()):
-            raise ApiError('invalid_session', 'Invalid Owner session.')
-        owner = read_json(path / 'session.json', {})
-        if (owner.get('kind') != 'owner' or restore(owner) != restore(state)
-                or owner.get('git_common_dir') != state['git_common_dir'] or owner.get('pr') != state.get('pr')
-                or owner.get('issue_workflow') != state['id']):
-            raise ApiError('invalid_session', 'Owner session does not match the issue.')
+    path = Path(state['owner']).resolve()
+    if not path.is_relative_to(owner_state.root()) or (path / 'session.json').is_symlink():
+        raise ApiError('invalid_session', 'Invalid Owner session.')
+    owner = read_json(path / 'session.json')
+    if not isinstance(owner, dict):
+        raise ApiError('invalid_artifact', 'The saved Owner session is missing or unreadable.')
+    if (owner.get('kind') != 'owner' or owner.get('format_version') != 1 or restore(owner) != restore(state)
+            or owner.get('git_common_dir') != state['git_common_dir'] or owner.get('pr') != state.get('pr')
+            or owner.get('issue_workflow') != state['id']):
+        raise ApiError('invalid_session', 'Owner session does not match the issue.')
+    return owner
+
+
+def preview(request, state):
+    """Resolve the same named defaults, inheritance and overrides as issue-run."""
+    from . import cli_settings, settings
+    owner = linked_owner(state) if state.get('owner') else None
     changes = options(request)
     saved = saved_configuration(state)
     def resolve(preset, edits):

@@ -129,7 +129,7 @@ def load(path, project, common, number):
     return state
 
 
-def read_issue(path, project, common, number, detail=False):
+def read_issue(path, project, common, number, detail=False, include_evidence=False):
     state = load(path, project, common, number)
     operation = operation_status(path, state)
     seconds, coverage, stage, invocation = activity(path, state, operation)
@@ -166,6 +166,7 @@ def read_issue(path, project, common, number, detail=False):
             elif state.get('execution_blockers'):
                 row['questions'] = state['execution_blockers']
         plan = state.get('plan')
+        plan_status = None
         if plan and plan.get('body'):
             revision = plan['revision']
             action = state.get('actions', {}).get('plan:' + str(revision), {})
@@ -174,6 +175,7 @@ def read_issue(path, project, common, number, detail=False):
             if (plan.get('digest') != specification.fingerprint(document)
                     or record and record.get('digest') != plan['digest']):
                 row['plan_error'] = 'The saved specification does not match its digest.'
+                plan_status = 'stale'
             else:
                 try:
                     if record:
@@ -182,17 +184,24 @@ def read_issue(path, project, common, number, detail=False):
                                        published=bool(action.get('receipt') and action.get('status') == 'complete'))
                 except ApiError as exc:
                     row['plan_error'] = str(exc)
+                    plan_status = 'stale' if exc.code == 'specification_modified' else 'incomplete'
+        if include_evidence:
+            from . import issue_evidence
+            row['reports'] = issue_evidence.reports(path, state, row['issue_url'])
+            if state.get('owner') and group != 'running':
+                row['review_evidence'] = (dict(status=plan_status, reason=row['plan_error']) if plan_status
+                                          else issue_evidence.inspect(state, row.get('plan')))
     return row
 
 
 def dispatch(request):
     detail = request['command'] in ('issue-status', 'issue-settings')
-    for key in ('include_open', 'refresh', 'lookup'):
+    for key in ('include_open', 'refresh', 'lookup', 'include_evidence'):
         if key in request and type(request[key]) is not bool:
             raise ApiError('invalid_request', key + ' must be a Boolean.')
     refresh, after = request.get('refresh'), request.get('after')
     if ((detail and (refresh or after is not None)) or (refresh and after is not None)
-            or (request.get('lookup') and request['command'] != 'issue-status')):
+            or ((request.get('lookup') or request.get('include_evidence')) and request['command'] != 'issue-status')):
         raise ApiError('invalid_request', 'Choose one issue lookup, refresh or next page request.')
     number = request.get('issue')
     if (request.get('pr') is not None or (detail and (type(number) is not int or number < 1))
@@ -219,7 +228,8 @@ def dispatch(request):
         if not saved and (request.get('include_open') or request.get('lookup')):
             return issue_discovery.detail(base, project, cwd, number, request.get('lookup'))
         try:
-            return read_issue(path, project, common, number, detail=True)
+            return read_issue(path, project, common, number, detail=True,
+                              include_evidence=request.get('include_evidence'))
         except INVALID as exc:
             raise ApiError('invalid_session', f'Cannot read saved workflow for issue #{number}.') from exc
     browser = {}

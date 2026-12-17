@@ -68,6 +68,87 @@
 (defun magit-auto-review-issues--title (row)
   (replace-regexp-in-string "[[:cntrl:]]" " " (alist-get 'title row)))
 
+(defun magit-auto-review-issues--reports (reports)
+  (dolist (report reports)
+    (let ((file (alist-get 'path report)) (url (alist-get 'url report)))
+      (insert (format "  %-22s " "Execution report"))
+      (if file
+          (insert-text-button
+           "Open local report" 'follow-link t 'help-echo file
+           'action (lambda (_)
+                     (unless (and (file-name-absolute-p file) (not (file-remote-p file))
+                                  (file-regular-p file))
+                       (user-error "Report is unavailable: %s" file))
+                     (find-file file)))
+        (insert-text-button url 'follow-link t 'action (lambda (_) (browse-url url))))
+      (insert "\n"))))
+
+(defun magit-auto-review-issues--finding (finding)
+  (let ((id (alist-get 'id finding)) (original t))
+    (magit-insert-section (issue-finding id t)
+      (magit-insert-heading
+        (format "    %s · %s%s · %s" id
+                (if (eq t (alist-get 'disputed finding)) "Disputed · " "")
+                (capitalize (alist-get 'status finding))
+                (magit-auto-review-issues--title finding)))
+      (dolist (event (alist-get 'events finding))
+        (let ((kind (alist-get 'kind event)))
+          (if (equal kind "observation")
+              (progn
+                (insert (format "      %s · round %d · tree %.12s · %s · %s\n"
+                                (if original "Original finding" "Observation")
+                                (alist-get 'round event) (alist-get 'tree event)
+                                (alist-get 'severity event) (alist-get 'source event))
+                        "      " (magit-auto-review-issues--title event) "\n"
+                        (alist-get 'body_md event) "\n")
+                (setq original nil))
+            (insert (format "      %s · round %d · %s\n" (capitalize kind)
+                            (alist-get 'round event) (alist-get 'result event))
+                    (alist-get 'reason event) "\n"))
+          (insert "      Evidence · " (alist-get 'evidence event) "\n\n"))))))
+
+(defun magit-auto-review-issues--evidence (review)
+  (let ((status (alist-get 'status review))
+        (batch (alist-get 'batch review))
+        (rounds (alist-get 'rounds review))
+        (cycles (alist-get 'cycles review))
+        (findings (alist-get 'findings review)))
+    (magit-insert-section (issue-review batch)
+      (magit-insert-heading
+        (concat "Acceptance review · " (capitalize status)
+                (when-let* ((assessment (alist-get 'assessment review))
+                            ((not (equal assessment status))))
+                  (concat " · " (replace-regexp-in-string "_" " " assessment)))
+                (when rounds (format " · round %d" rounds))))
+      (when-let* ((reason (alist-get 'reason review)))
+        (insert "  " (propertize reason 'face 'warning) "\n"))
+      (when batch
+        (insert (format "  Specification v%d · batch %.12s · candidate %.12s\n"
+                        (alist-get 'revision review) batch (alist-get 'candidate review))
+                "  " (alist-get 'summary review) "\n")
+        (dolist (previous '(nil t))
+          (when-let* ((gaps (cl-remove-if-not
+                             (lambda (gap) (eq previous (< (alist-get 'round gap) rounds)))
+                             (alist-get 'verification_gaps review))))
+            (magit-insert-section (issue-verification previous previous)
+              (magit-insert-heading (format "  %s (%d)" (if previous "Earlier verification gaps" "Verification gaps")
+                                            (length gaps)))
+              (dolist (gap gaps)
+                (insert (format "    Round %d · %s · %s\n" (alist-get 'round gap)
+                                (or (alist-get 'category gap) "verification") (alist-get 'command gap))
+                        "    " (alist-get 'reason gap) "\n"
+                        "    Manual check · " (alist-get 'manual_command gap) "\n")))))
+        (magit-insert-section (issue-repairs nil t)
+          (magit-insert-heading
+            (format "  Repair cycles · %d/%d used" (length cycles) (alist-get 'max_repair_cycles review)))
+          (dolist (cycle cycles)
+            (insert (format "    Cycle %d · %s · %s\n" (alist-get 'id cycle) (alist-get 'status cycle)
+                            (string-join (alist-get 'blockers cycle) ", ")))))
+        (when findings
+          (magit-insert-section (issue-findings)
+            (magit-insert-heading (format "  Findings (%d)" (length findings)))
+            (dolist (finding findings) (magit-auto-review-issues--finding finding))))))))
+
 (defun magit-auto-review-issues--list (rows selected)
   (let (first current)
     (magit-insert-section (issue-inbox)
@@ -170,7 +251,10 @@
                         (dired value))))
             ('next_action (insert (replace-regexp-in-string "_" " " value)))
             (_ (insert value)))
-          (insert "\n"))))
+          (insert "\n")))
+      (magit-auto-review-issues--reports (alist-get 'reports row)))
+    (when-let* ((review (alist-get 'review_evidence row)))
+      (magit-auto-review-issues--evidence review))
     (when-let* ((usage (alist-get 'usage row)))
       (magit-insert-section (issue-usage)
         (magit-insert-heading (format "Model usage · %s coverage" (alist-get 'coverage usage)))
@@ -209,6 +293,8 @@
     (if magit-auto-review-issues--number
         (magit-auto-review-issues--detail result)
       (setq position (magit-auto-review-issues--list rows selected)))
+    ;; Apply the sections' saved and initial folds to the newly inserted text.
+    (magit-section-show magit-root-section)
     (if-let* ((section (and ident (magit-get-section ident))))
         (goto-char (min (+ (oref section start) offset) (1- (oref section end))))
       (goto-char (or position (point-min))))
@@ -225,6 +311,8 @@
 (defun magit-auto-review-issues--request (directory repository number)
   `((cwd . ,directory) (repository . ,repository) (forge . "github")
     ,@(when (magit-auto-review-issues--enabled) '((include_open . t)))
+    ,@(when (and number (member "issue-evidence" (alist-get 'features magit-auto-review--capabilities)))
+        '((include_evidence . t)))
     ,@(if number `((command . "issue-status") (issue . ,number))
         '((command . "issue-discover")))))
 
