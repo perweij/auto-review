@@ -2,14 +2,89 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
-from pr_review.session_report import generate, render
+from pr_review.session_report import generate, render, report_data, saved_summary, write_report
 
 
 class ReportTest(unittest.TestCase):
+    def test_parallel_reviews_count_once_in_elapsed_time(self):
+        journal = dict(version=2, coverage='complete', waiting_seconds=3600, executions=[], transitions=[],
+                       invocations=[dict(id='first', status='completed', seconds=600)], stages=[])
+        for i, (role, seconds) in enumerate([('reviewer-1', 480), ('reviewer-2', 420), ('acceptance', 120)], 1):
+            journal['stages'].append(dict(id=str(i), role=role, key=role, sequence=i, invocation='first',
+                                          choice={}, context={}, inputs=[], call_ids=[], status='completed',
+                                          outcome='passed', seconds=seconds))
+        data = report_data(journal, {})
+        self.assertEqual(600, data['processing_seconds'])
+        self.assertEqual('complete', data['processing_coverage'])
+        self.assertEqual(1020, sum(r['seconds'] for r in data['activities']))
+        with tempfile.TemporaryDirectory() as directory:
+            fields, bounded = write_report(directory, data)
+            self.assertEqual(600, fields['processing_seconds'])
+            self.assertEqual(600, saved_summary({'report_data_path': fields['report_data_path']})['processing_seconds'])
+            for body in (bounded, Path(fields['report_path']).read_text()):
+                self.assertIn('Active elapsed time: **10.0 minutes**', body)
+                self.assertIn('Recorded user waiting: 60.0 minutes', body)
+                self.assertIn('Cumulative activity minutes', body)
+                self.assertIn('17.0 min combined', body)
+                self.assertIn('| Review | 15.0 |', body)
+                self.assertIn('parallel', body)
+                self.assertNotIn('execution is sequential', body)
+        journal['invocations'].append(dict(id='resume', status='completed', seconds=90))
+        self.assertEqual(690, report_data(journal, {})['processing_seconds'])
+
+    def test_incomplete_invocation_timing_is_explicit(self):
+        journal = dict(version=2, coverage='complete', executions=[], transitions=[], stages=[],
+                       invocations=[dict(id='first', status='interrupted'),
+                                    dict(id='second', status='interrupted', seconds=300, timing_coverage='unknown')])
+        data = report_data(journal, {})
+        self.assertIsNone(data['processing_seconds'])
+        self.assertEqual('unknown', data['processing_coverage'])
+        self.assertEqual('partial', data['coverage'])
+        self.assertIn('Active elapsed time: **unknown**', render(data))
+        self.assertEqual([], data['activities'])
+        journal['invocations'].append(dict(id='third', status='completed', seconds=120))
+        data = report_data(journal, {})
+        self.assertEqual('partial', data['processing_coverage'])
+        self.assertEqual(120, data['processing_seconds'])
+        self.assertIn('Active elapsed time: **2.0 minutes (partial)**', render(data))
+        journal['invocations'] = [dict(id='new', status='completed', seconds=0)]
+        measured_zero = report_data(journal, {})
+        self.assertEqual(0, measured_zero['processing_seconds'])
+        self.assertEqual('complete', measured_zero['processing_coverage'])
+
+    def test_unknown_activity_time_is_not_counted_as_overhead(self):
+        journal = dict(version=2, coverage='complete', transitions=[],
+                       invocations=[dict(id='first', status='completed', seconds=60)],
+                       executions=[dict(id='probe', invocation='first', role='probe', status='interrupted', call_id='1')],
+                       stages=[dict(id='stage', invocation='first', role='reviewer-1', key='reviewer-1', sequence=1,
+                                    choice={}, context={}, inputs=[], call_ids=[], status='completed', outcome='passed',
+                                    seconds=100, timing_coverage='unknown')])
+        data = report_data(journal, {})
+        self.assertEqual('complete', data['processing_coverage'])
+        self.assertEqual(60, data['processing_seconds'])
+        self.assertEqual('partial', data['coverage'])
+        body = render(data)
+        self.assertNotIn('Orchestration overhead', body)
+        self.assertIn('Acceptance review · unknown', body)
+        self.assertIn('| Review | unknown |', body)
+        self.assertIn('| Other | unknown |', body)
+
+    def test_old_summaries_do_not_present_activity_totals_as_elapsed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'session.json'
+            path.write_text(json.dumps(dict(activities=[dict(seconds=1020)], review={'generation': 'selected'})))
+            original = path.read_bytes()
+            fields = dict(report_data_path=str(path), processing_seconds=1020)
+            result = saved_summary(fields)
+            self.assertIsNone(result['processing_seconds'])
+            self.assertEqual('unknown', result['processing_coverage'])
+            self.assertEqual('Reviewer', result['report_kind'])
+            self.assertEqual(1020, fields['processing_seconds'])
+            self.assertEqual(original, path.read_bytes())
+
     def test_token_labels_distinguish_measurements_reuse_and_non_model_work(self):
         from types import SimpleNamespace
         from pr_review import session_trace as trace
-        from pr_review.session_report import report_data
         for tokens, partial in ((None, False), (0, False), (17, False), (17, True)):
             with self.subTest(tokens=tokens, partial=partial), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
@@ -103,7 +178,6 @@ class ReportTest(unittest.TestCase):
 
     def test_shared_ledger_isolates_batch_usage_and_coverage(self):
         from pr_review import session_trace as trace
-        from pr_review.session_report import report_data
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             trace.initialize(root, 'batch')

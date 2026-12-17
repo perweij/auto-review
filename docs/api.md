@@ -1420,6 +1420,24 @@ Normalized report JSON is version 2 and exposes stable stage IDs, explicit
 transitions, semantic outcomes and exact usage references; it does not infer
 workflow links from timestamps. Trace failures do not change task outcomes.
 
+### Execution report timing
+
+Issue, Owner and Reviewer reports include two fields in normalized JSON and
+report metadata. `processing_seconds` sums measured active elapsed time across
+invocations. Parallel stages count once and waiting between invocations is
+excluded. `processing_coverage` describes the invocation measurements separately
+from overall trace and token coverage.
+
+| `processing_coverage` | `processing_seconds` |
+| --- | --- |
+| `complete` | All invocation durations, including measured zero |
+| `partial` | Sum of known durations only |
+| `unknown` | `null` because no invocation duration is known |
+
+Activity durations are cumulative and may overlap. Older saved reports can
+contain a sum of activity durations under `processing_seconds`. Session views
+treat that timing as unknown until the report is regenerated from its trace.
+
 ### Owner execution reports
 
 `owner-report` and `owner-publish-report` accept an Owner `session`, its current
@@ -1435,8 +1453,7 @@ Publication is explicit, uses a frozen snapshot and retained receipts, and recov
 uncertain writes before sending any further snapshot. Report receipts are separate
 from feedback reply receipts. Batch views expose saved `execution_report` metadata
 and any `report_warning`. Owner and Reviewer report metadata includes
-`report_kind` and `processing_seconds` when available. The latter sums recorded
-processing across invocations and excludes user waiting time.
+`report_kind` and [execution report timing](#execution-report-timing).
 
 ### Plain review execution reports
 

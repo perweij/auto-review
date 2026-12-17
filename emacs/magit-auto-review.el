@@ -580,7 +580,9 @@ A different automatic operation makes the saved log current again.")
 (defun magit-auto-review--report-label (report fallback)
   (concat (or (alist-get 'report_kind report) fallback) " report"
           (when-let ((seconds (alist-get 'processing_seconds report)))
-            (format " · %.0f min" (/ seconds 60.0)))))
+            (format " · %.0f min%s" (/ seconds 60.0)
+                    (if (equal (alist-get 'processing_coverage report) "partial")
+                        " (partial)" "")))))
 
 (defun magit-auto-review--render (&optional target)
   "Render the active view, optionally visiting draft TARGET."

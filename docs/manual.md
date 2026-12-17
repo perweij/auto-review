@@ -2132,12 +2132,20 @@ so reports can be enabled later without losing stage history. Recording makes no
 additional model calls. This is separate from generated model-configuration settings.
 
 The report contains a compact Mermaid flowchart and expandable pie charts,
-execution details and structured outcome excerpts. Time measures recorded active
-processing, excluding stopped periods waiting for user input. Stages record their
-validated outcomes, exact result dependencies and controller decisions; process
-exit status alone never implies acceptance. Graph edges show dependencies, not
-parallel execution. Interrupted stages and missing observations remain explicit.
-The report does not execute commands found in saved artifacts.
+execution details and structured outcome excerpts. Graph edges show result
+dependencies and controller decisions. Interrupted stages and missing
+observations remain explicit. The report does not execute commands found in
+saved artifacts.
+
+Issue, Owner and Reviewer reports measure **active elapsed time** across runs
+and resumes, excluding the pauses between them. The charts and tables add up
+activity durations, which can overlap. For example, two reviewers starting
+together and working for 8 and 7 minutes contribute 15 minutes of review
+activity over 8 elapsed minutes. If only some runs have measured durations,
+the report marks their sum as partial. If none do, elapsed time is unknown.
+Orchestration overhead is a lower bound computed from elapsed time left
+after subtracting recorded activities. Overlapping activities can hide some
+of that overhead.
 
 `--report-session PATH` generates the report offline for a version-2 issue
 session. Sessions created before version-2 tracing are unsupported for reporting;
@@ -2170,9 +2178,11 @@ measured time, reported tokens and stage outcomes; time waiting for user input i
 excluded. A report describes local execution, not proof that changes were pushed
 or replies published.
 
-Emacs shows the report scope and recorded processing minutes, for example
+Emacs shows the report scope and active elapsed minutes, for example
 `Owner fix report · 196 min` for a fixing batch and `Reviewer report · 15 min`
-for a review generation on the same PR.
+for a review generation on the same PR. Partial totals carry a `(partial)`
+label. Unknown durations are omitted. Regenerate older reports from their
+version-2 traces to get elapsed time. Published snapshots remain unchanged.
 
 In Owner mode, `E` opens execution report actions for the batch at point (otherwise
 the latest batch): `o` opens the local report and `p` publishes a snapshot explicitly.

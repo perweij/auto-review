@@ -1,5 +1,6 @@
 """Render new-session execution traces without reconstructing workflow history."""
 import html
+import math
 import os
 import re
 from pathlib import Path
@@ -49,6 +50,21 @@ def safe(value, limit=1200, *, remote_url=False):
     return html.escape(text).replace('`', '&#96;').replace('|', '&#124;').replace('\n', ' ')
 
 
+def recorded_seconds(record):
+    seconds = record.get('seconds')
+    if (record.get('timing_coverage') != 'unknown' and type(seconds) in (int, float)
+            and 0 <= seconds < math.inf):
+        return seconds
+    return None
+
+
+def activity_minutes(rows, unit=''):
+    known = [r['seconds'] for r in rows if r.get('duration_known', True)]
+    if not known:
+        return 'unknown'
+    return f'{sum(known)/60:.1f}{unit}' + (' (partial)' if len(known) < len(rows) else '')
+
+
 def graph(data, *, compact, limit=None):
     groups, mapping = {}, {}
     recovery_epoch = 0
@@ -74,9 +90,9 @@ def graph(data, *, compact, limit=None):
             elif label.startswith('recovery/'):
                 label = row['category']
         if key not in groups:
-            groups[key] = dict(id='n' + str(len(groups)), label=label, seconds=0, outcome='', sequences=[], choices=set())
+            groups[key] = dict(id='n' + str(len(groups)), label=label, rows=[], outcome='', sequences=[], choices=set())
         group = groups[key]
-        group['seconds'] += row['seconds']
+        group['rows'].append(row)
         group['outcome'] = row['status']
         group['sequences'].append(str(row['sequence']))
         if row.get('model') not in ('none', 'unknown'):
@@ -86,13 +102,15 @@ def graph(data, *, compact, limit=None):
     if limit and len(selected) > limit:
         hidden = selected[5:-(limit-6)]
         hidden_ids = {g['id'] for g in hidden}
-        collapsed = dict(id='omitted', label=f'{len(hidden)} additional groups', seconds=sum(g['seconds'] for g in hidden), outcome='expand local report', sequences=[], choices=set())
+        collapsed = dict(id='omitted', label=f'{len(hidden)} additional groups', rows=[r for g in hidden for r in g['rows']],
+                         outcome='expand local report', sequences=[], choices=set())
         selected = selected[:5] + [collapsed] + selected[-(limit-6):]
         mapping = {key: 'omitted' if value in hidden_ids else value for key, value in mapping.items()}
     lines = ['```mermaid', 'flowchart TD']
     for group in selected:
         numbers = ', '.join(group['sequences'])
-        label = f"{numbers}: {group['label']} · {group['seconds']/60:.1f} min · {group['outcome']}"
+        unit = ' min combined' if len(group['rows']) > 1 else ' min'
+        label = f"{numbers}: {group['label']} · {activity_minutes(group['rows'], unit)} · {group['outcome']}"
         if not compact:
             label += ' · ' + ', '.join(sorted(group['choices']))
         lines.append(f' {group["id"]}["{safe(label, 360)}"]')
@@ -128,15 +146,24 @@ def report_title(data):
     return 'Reviewer' if data.get('review') else 'Session'
 
 
+def report_summary(data):
+    return dict(report_kind=report_title(data), processing_seconds=data.get('processing_seconds'),
+                processing_coverage=data.get('processing_coverage', 'unknown'))
+
+
 def saved_summary(fields):
-    if not fields or 'processing_seconds' in fields or not fields.get('report_data_path'):
+    if not fields or 'processing_coverage' in fields:
         return fields
-    try:
-        data = read_json(fields['report_data_path'])
-        return {**fields, 'processing_seconds': sum(row['seconds'] for row in data['activities']),
-                'report_kind': report_title(data)}
-    except (ApiError, KeyError, TypeError):
-        return fields
+    # Older metadata summed overlapping activities. Only a regenerated report
+    # can provide measured elapsed time for these snapshots.
+    if fields.get('report_data_path'):
+        try:
+            data = read_json(fields['report_data_path'])
+            if isinstance(data, dict):
+                return {**fields, **report_summary(data)}
+        except (ApiError, TypeError):
+            pass
+    return dict(fields, processing_seconds=None, processing_coverage='unknown')
 
 
 def render(data, bounded=False, directory=None):
@@ -147,14 +174,18 @@ def render(data, bounded=False, directory=None):
         total[0] += row['seconds']
         total[1] += row['tokens'] or 0
     waiting = data.get('waiting_seconds')
+    seconds = data.get('processing_seconds')
+    elapsed = f'{seconds/60:.1f} minutes' if seconds is not None else 'unknown'
+    if data.get('processing_coverage') == 'partial':
+        elapsed += ' (partial)'
     text = [f'## {report_title(data)} execution report', '', f"Outcome: **{safe(data['outcome'])}**", '',
-            f"Recorded processing: **{sum(r['seconds'] for r in rows)/60:.1f} minutes**. User pauses are excluded.", '',
+            f"Active elapsed time: **{elapsed}**. User pauses are excluded.", '',
             f"Trace coverage: {data['coverage']}. Unmeasured work remains unknown.",
             f"Reported tokens: {token_text(rows)}; observations for {data['reported_calls']}/{data['total_calls']} calls. Tokens are not monetary cost.",
             'Recorded user waiting: ' + (f'{waiting/60:.1f} minutes.' if waiting is not None else 'unknown.'),
             f"Repair cycles: {data['repairs']}.", '', *graph(data, compact=True, limit=12), '',
-            'Edges show consumed results and controller decisions; execution is sequential. Node numbers show recorded stage order.', '',
-            'Longest recorded activities:', '']
+            'Edges show consumed results and controller decisions. Node numbers show recorded stage order. '
+            'Activity times are cumulative and may exceed elapsed time when stages run in parallel.', '']
     if data.get('review'):
         review = data['review']
         text[2:2] = [f"Review generation: {safe(review['generation'])}. Change: {safe(review.get('url') or 'unknown', remote_url=True)}.",
@@ -166,7 +197,10 @@ def render(data, bounded=False, directory=None):
                      f"Candidate tree: {safe(owner['candidate'])}. " +
                      ('Read-only verification.' if owner.get('verify_only') else 'Fixing round.'),
                      'This is a local execution snapshot; it does not establish that changes were pushed or replies published.', '']
-    text += [f"- {safe(r['role'])}: {r['seconds']/60:.1f} minutes" for r in sorted(rows, key=lambda r: r['seconds'], reverse=True)[:3]]
+    measured = [r for r in rows if r.get('duration_known', True)]
+    if measured:
+        text += ['Longest recorded activities:', '']
+        text += [f"- {safe(r['role'])}: {r['seconds']/60:.1f} minutes" for r in sorted(measured, key=lambda r: r['seconds'], reverse=True)[:3]]
     owner = data.get('owner', {})
     if owner.get('review_depth'):
         text += ['', f"Final review · {safe(owner['review_depth'])} · {safe(owner['review_phase'])}"]
@@ -195,15 +229,17 @@ def render(data, bounded=False, directory=None):
         text += ['', 'Owner review observations:', '']
         text += ['- ' + safe(item) for item in data['owner']['observations']]
     text += ['', '<details><summary>Time and token breakdown</summary>', '']
-    for index, label in enumerate(('Recorded processing minutes', 'Reported tokens')):
+    for index, label in enumerate(('Cumulative activity minutes', 'Reported tokens')):
         values = [(name, value[index] / (60 if index == 0 else 1)) for name, value in totals.items() if value[index] > 0]
         if values:
             partial = data['coverage'] != 'complete' if index == 0 else data['reported_calls'] != data['total_calls'] or data.get('token_partial')
             text += ['```mermaid', 'pie', ' title ' + label + (' - partial coverage' if partial else '')]
             text += [f' "{name}" : {value:.6f}' for name, value in values]
             text += ['```', '']
-    text += ['| Activity | Minutes | Reported tokens |', '| --- | ---: | ---: |']
-    text += [f"| {name} | {v[0]/60:.1f} | {token_text([r for r in rows if r['category'] == name])} |" for name, v in totals.items()]
+    text += ['| Activity | Cumulative minutes | Reported tokens |', '| --- | ---: | ---: |']
+    for name in totals:
+        group = [r for r in rows if r['category'] == name]
+        text.append(f"| {name} | {activity_minutes(group)} | {token_text(group)} |")
     text += ['', '</details>', '', '<details><summary>Execution graph</summary>', '',
              *graph(data, compact=False, limit=35 if bounded else None), '', '</details>', '',
              '<details><summary>Stage outcomes and accounting</summary>', '']
@@ -254,11 +290,13 @@ def report_data(trace, calls, *, outcome='unknown', shared_ledger=False):
         claimed.update(call_ids)
         observations = [calls[key] for key in call_ids if key in calls]
         known = [c['usage']['total_tokens'] for c in observations if c.get('usage') is not None]
-        if len(observations) != len(call_ids) or stage['status'] in ('running', 'interrupted') or stage.get('timing_coverage') == 'unknown':
+        if len(observations) != len(call_ids) or stage['status'] in ('running', 'interrupted'):
             coverage = 'partial'
         choice = stage.get('choice') or {}
-        seconds = stage.get('seconds', 0)
-        if stage['status'] == 'reused' or stage['role'].startswith('control/'):
+        seconds = recorded_seconds(stage)
+        if seconds is None:
+            coverage = 'partial'
+        elif stage['status'] == 'reused' or stage['role'].startswith('control/'):
             seconds = 0
         tokens = sum(known) if known else None
         token_status = ('partial' if len(known) < len(call_ids) else 'reported') if known else 'unknown'
@@ -270,7 +308,7 @@ def report_data(trace, calls, *, outcome='unknown', shared_ledger=False):
         rows.append(dict(id=stage['id'], sequence=stage['sequence'], stage=True, role=stage['role'],
             category=category(stage['role']), status=('reused: ' + stage['outcome']) if stage['status'] == 'reused' else stage['outcome'], context=stage.get('context', {}),
             provider=str(choice.get('provider', 'controller')), model=str(choice.get('model', 'none')), effort=str(choice.get('effort', 'none')),
-            seconds=seconds, duration_known='seconds' in stage and stage.get('timing_coverage') != 'unknown', tokens=tokens, token_status=token_status, invocation=stage['invocation'],
+            seconds=seconds or 0, duration_known=seconds is not None, tokens=tokens, token_status=token_status, invocation=stage['invocation'],
             summary=stage.get('summary', '') + ((' Reused from report ' + stage['external_source']['report'] + ', stage ' + stage['external_source']['stage'] + '.') if stage.get('external_source') else ''), reused_from=stage.get('reused_from')))
         if stage['role'].startswith('recovery/') and stage.get('artifact_hash'):
             rows[-1].update(recovery_artifact=stage['artifact'], artifact_hash=stage['artifact_hash'])
@@ -282,25 +320,40 @@ def report_data(trace, calls, *, outcome='unknown', shared_ledger=False):
             continue
         claimed.add(key)
         call = calls.get(key, {})
+        seconds = recorded_seconds(execution)
+        if seconds is None:
+            coverage = 'partial'
         rows.append(dict(id=execution['id'], role=execution['role'], category='Other', stage=False,
-            status=execution['status'], seconds=execution.get('seconds', 0), invocation=execution['invocation'],
+            status=execution['status'], seconds=seconds or 0, duration_known=seconds is not None, invocation=execution['invocation'],
             provider=call.get('provider', 'unknown'), model=call.get('model', 'unknown'), effort=call.get('effort', 'unknown'),
             tokens=(call.get('usage') or {}).get('total_tokens'),
             token_status='reported' if call.get('usage') is not None else 'unknown'))
     if not shared_ledger and set(calls) - claimed:
         coverage = 'partial'  # No inference from unmatched usage to missing stages.
+    # Invocations are serialized. Their monotonic durations count overlapping
+    # reviewers once and exclude waits between invocations.
+    durations = []
     for invocation in trace['invocations']:
-        if 'seconds' not in invocation:
-            coverage = 'partial'
+        seconds = recorded_seconds(invocation)
+        if seconds is None:
             continue
-        measured = sum(r['seconds'] for r in rows if r['invocation'] == invocation['id'])
-        overhead = max(0, invocation['seconds'] - measured)
+        durations.append(seconds)
+        activities = [r for r in rows if r['invocation'] == invocation['id']]
+        if any(not r['duration_known'] for r in activities):
+            continue
+        # A lower bound when activities overlap. Never use this breakdown
+        # to reconstruct the measured invocation duration.
+        overhead = max(0, seconds - sum(r['seconds'] for r in activities))
         if overhead:
             rows.append(dict(id='overhead-' + invocation['id'], role='Orchestration overhead', category='Other', stage=False,
-                status=invocation['status'], seconds=overhead, invocation=invocation['id'], tokens=None, token_status='not_applicable',
+                status=invocation['status'], seconds=overhead, duration_known=True, invocation=invocation['id'], tokens=None, token_status='not_applicable',
                 provider='controller', model='none', effort='none'))
+    processing_coverage = 'unknown' if not durations else 'partial' if len(durations) < len(trace['invocations']) else 'complete'
+    if processing_coverage != 'complete':
+        coverage = 'partial'
     observed_calls = [calls[key] for key in claimed if key in calls]
     return dict(version=2, outcome=trace.get('outcome', outcome), activities=rows, transitions=trace['transitions'],
+                processing_seconds=sum(durations) if durations else None, processing_coverage=processing_coverage,
                 coverage=coverage, waiting_seconds=trace.get('waiting_seconds'),
                 reported_calls=sum(c.get('usage') is not None for c in observed_calls), total_calls=len(claimed),
                 token_partial=any(c.get('coverage') != 'reported' for c in observed_calls),
@@ -314,7 +367,7 @@ def write_report(output, data):
     atomic_json(output / 'session.json', data)
     path = output / 'session.md'
     atomic_bytes(path, render(data, directory=output).encode())
-    return {'report_kind': report_title(data), 'processing_seconds': sum(r['seconds'] for r in data['activities']),
+    return {**report_summary(data),
             'report_path': str(path), 'report_data_path': str(output / 'session.json')}, render(data, bounded=True)
 
 
