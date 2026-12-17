@@ -974,8 +974,9 @@ an API request field; protocol sessions remain restricted to the state directory
 ### Local issue inbox
 
 GitHub advertises the `issue-inbox` feature. Both commands use `cwd` and optional
-`repository`, scope results to the project and Git common directory, and read
-local files without taking workflow locks, fetching refs or contacting GitHub.
+`repository` and scope results to the project and Git common directory.
+By default they read local files without taking workflow locks, fetching refs
+or contacting GitHub.
 
 - `issue-discover` returns `repository` and `issues`. When no single project can
   be selected, `repository` is null, `issues` is empty, and `repositories` lists
@@ -996,6 +997,52 @@ are null. These snapshots grant no permission to run, approve or recover work.
 An `issue-run` started event identifies the enclosing operation for planning and
 execution, including nested Owner work. The inbox verifies its session binding
 and process start identity. A running trace alone cannot establish liveness.
+
+### GitHub issue discovery and planning
+
+Require the GitHub `issue-planning` feature before using these extensions.
+Older backends can ignore unknown `issue-run` fields.
+
+- `issue-discover` with `include_open: true` also returns cached `open_issues`,
+  `checked_at`, `total` and `after`. The total includes all open issues on
+  GitHub. Saved workflows take precedence over cached rows. Set `refresh: true`
+  for a fresh first page or pass the returned non-null `after` cursor to
+  append a page. Each explicit request fetches up to 50 issues ordered by
+  latest update. Stale cursors fail before a remote call.
+- `issue-status` with `include_open: true` falls back to cached issue details,
+  including `body`, `author`, `updated_at` and `issue_url`. With `lookup: true`,
+  a number outside the saved workflows and current pages gets a single
+  GitHub lookup. A saved workflow can include `can_plan`, `questions`, and
+  `plan` with `revision`, verified `body` and a receipt-based `published` flag,
+  or `plan_error` if verification failed.
+- Discovery serializes remote requests per host. A failed request preserves
+  the last successful cache. `rate_limited` includes `retry_at` in Unix
+  seconds. Wait for the cooldown and a new user request before retrying.
+  Discovery performs no per-issue eligibility checks.
+- `issue-settings` takes an `issue` and returns local effective `settings`,
+  provider `defaults`, `session_id` and `sequence`. For a new issue, `presets`
+  includes the terminal `economical` and `expensive` assignments. Previewing
+  choices does not create a workflow or invoke a provider.
+- `issue-run` with `plan_only: true` requires an `issue` and
+  `expected_session: "new"` for a new workflow. To reassess, pass the saved
+  session ID as `expected_session` and its integer `expected_sequence`.
+  The coordinator checks the version under lock and rejects stale requests.
+  Reopen `issue-status` after a conflict. An eligible run can invoke models
+  and publish comments. It stops before processing approvals or implementing
+  changes, even when a valid approval already exists.
+
+Both `issue-settings` and `issue-run` accept an optional `issue_options`
+object of individual overrides. This opts into terminal settings resolution.
+Omitted fields reuse saved choices or defaults. Roles `planning`,
+`planning_review`, `planning_synthesis`, `fix` and `processing` each take
+`provider`, `model` and `effort`. Null disables planning review or makes
+planning synthesis follow the planner. `reviewer_slots` takes one or two such
+choices with ordered IDs `reviewer-1` and `reviewer-2`. Other fields are
+`synthesis_tests` (`focused` or `full`), positive integer `max_repair_cycles`,
+`max_runtime` (for example `30m`), `min_weekly_quota_remaining` and
+`max_weekly_quota_use` (percentages greater than zero through 100).
+Null removes a runtime or quota limit. Planning choices persist across
+the approval wait, including the repair allowance for the first batch.
 
 ### Issue workflow services
 

@@ -1,6 +1,6 @@
 """Named terminal configuration, translated to the stable slot/Owner contracts.
 
-Only terminal adapters opt in. Saved names are provenance; execution choices and
+Terminal adapters and structured issue settings opt in. Saved names are provenance; execution choices and
 stopped issue transitions compare normalized roles. Interactive task batches
 apply saved Owner settings on resume (owner_fixes.apply_settings).
 """
@@ -210,7 +210,7 @@ def assign(value, role, choice, index=None):
         value['reviewers'].append(name)
 
 
-def resolve(request, saved=None, *, issue=False, owner=None, resources=None):
+def resolve(request, saved=None, *, issue=False, owner=None, resources=None, overrides=None):
     value = defaults(issue=issue, request=request)
     if saved:
         if saved.get('_named'):
@@ -310,6 +310,23 @@ def resolve(request, saved=None, *, issue=False, owner=None, resources=None):
     for key in ('synthesis_tests', *LIMITS) if issue else ('synthesis_tests', 'suggested_changes'):
         if key in request:
             value[key] = request[key]
+    if overrides:
+        # Split changed roles from shared terminal names. Unedited roles keep
+        # their names, including any choices imported from an attached Owner.
+        normalized = settings.validate(overrides)
+        for role in ('planning', 'planning_review', 'planning_synthesis', 'fix', 'processing'):
+            if role in overrides:
+                if normalized[role] is None:
+                    value[role] = None
+                else:
+                    assign(value, role, normalized[role])
+        if 'reviewer_slots' in overrides:
+            for index, slot in enumerate(normalized['reviewer_slots']):
+                assign(value, 'reviewers', slot, index)
+            value['reviewers'] = value['reviewers'][:len(normalized['reviewer_slots'])]
+        for field in ('synthesis_tests', *LIMITS):
+            if field in overrides:
+                value[field] = overrides[field]
     value = validate(value, issue=issue, explicit=explicit)
     active = set(references(value, issue=issue))
     value['model_configs'] = {n: c for n, c in value['model_configs'].items() if n in active}

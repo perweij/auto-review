@@ -99,9 +99,9 @@ introduced issue-role name receives its provider's economical defaults.
 applies to reviewer and processing names, while independent issue-only names
 retain ordinary provider defaults. Explicitly shared names use the same choice
 in every referring role under either preset. Saved settings, imported Owner
-choices, complete files and explicit flags retain precedence. Nonterminal API
-`issue-run`, API `settings` and Emacs presets keep their existing behavior;
-the broader economical coverage applies only to terminal issue workflows.
+choices, complete files and explicit flags retain precedence. The Emacs issue
+inbox previews the terminal presets for new workflows. Existing PR presets and
+the API `settings` command retain their own defaults.
 
 Resolution is **defaults → preset → saved settings → complete file → explicit
 CLI flags**. Flags win regardless of argument order. Omitted CLI fields retain
@@ -1346,7 +1346,15 @@ and completed work. The same information is available in the
 [Emacs issue inbox](../emacs/README.md#issue-inbox). Linked worktrees share
 an inbox. Separate clones have their own. Use `-R` to select a project when
 more than one matches. The list includes local workflows before PR creation.
-It does not query GitHub for open issues or check whether a PR has since merged.
+The CLI list does not query GitHub for open issues or check whether a PR has
+since merged.
+
+In the Emacs inbox, use `g` for the first page of open GitHub issues and
+`RET` on **Load more** for subsequent pages of 50. Use `? o` for a specific
+number, `? s` for model settings and `? p` to start or reassess a plan.
+Answer published questions in the GitHub discussion. You can continue a
+published plan from the same checkout with `fix-issue -i NUMBER --approve REVISION`
+after reviewing it. This can start implementation and publish changes.
 
 The list uses recorded workflow decisions and progress. Running requires a
 matching live process and start identity. A saved running marker alone appears

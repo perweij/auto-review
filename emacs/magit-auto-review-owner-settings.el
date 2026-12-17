@@ -109,7 +109,8 @@
   (interactive)
   (unless (eq (alist-get 'codex magit-auto-review--setup-status) 'ready)
     (user-error "Refresh Codex choices first"))
-  (mapc #'magit-auto-review--upgrade-codex-model (magit-auto-review-owner-settings--roles)))
+  (dolist (role (magit-auto-review-owner-settings--roles))
+    (magit-auto-review--upgrade-model role "codex")))
 
 (defun magit-auto-review-owner-settings-save ()
   "Validate and atomically save the draft; keep it on failure."

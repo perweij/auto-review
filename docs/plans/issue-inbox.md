@@ -16,6 +16,10 @@ or the workflow lock.
 
 ## 2. Finding issues, starting planning and selecting models
 
+Implemented in the [GitHub discovery and planning API](../api.md#github-issue-discovery-and-planning)
+and [Emacs issue inbox](../../emacs/README.md#issue-inbox). Approval, implementation
+and recovery still use the CLI.
+
 Add **Open GitHub issues** below the existing sections. Give each issue
 one row, with the local workflow taking precedence. Keep a direct number
 picker for issues outside the current page. Display the description and

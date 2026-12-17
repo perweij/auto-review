@@ -202,7 +202,10 @@ bin/fix-issue -p 456
 Use `fix-issue --list` (optionally with `--json`) or the [Emacs issue
 inbox](emacs/README.md#issue-inbox) to see saved workflows for this checkout,
 including issues awaiting their first PR. Both read local state without contacting
-GitHub or resuming work.
+GitHub or resuming work. In the Emacs inbox, press `g` to fetch open GitHub
+issues, `RET` to inspect one, and `?` for planning and model settings.
+Planning can publish questions or a specification. It stops before approval
+and implementation.
 
 The approved plan is one Markdown specification document (outcome, scope, repository-grounded
 approach, acceptance scenarios and verification, plus interfaces, defaults, errors and decisions where
@@ -230,8 +233,9 @@ and processing, with planning synthesis following planning. Saved choices and
 imported Owner fixing/final-review settings take precedence, as do complete files
 and explicit flags; preset-only resume keeps existing choices. `--expensive`
 continues to cover reviewer/processing defaults, leaving independent issue roles
-at ordinary defaults. Nonterminal API `issue-run`, API `settings` and Emacs preset
-behavior are unchanged. See the [cookbook](docs/cookbook.md#defaults-presets-precedence-and-resume)
+at ordinary defaults. The Issues menu previews these same terminal presets for
+new workflows. Reviewer and Owner retain their existing defaults.
+See the [cookbook](docs/cookbook.md#defaults-presets-precedence-and-resume)
 for precedence and optional configuration sharing.
 
 ### Autonomous issue execution

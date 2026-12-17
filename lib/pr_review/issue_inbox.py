@@ -1,8 +1,8 @@
-"""Read-only, clone-local views of issue workflows. Never acquire execution locks."""
+"""Clone-local workflow views and explicit GitHub issue discovery."""
 import re
 import time
 
-from . import operations, review_target, session_report, session_trace, usage
+from . import issue_discovery, issue_settings, operations, review_target, session_report, session_trace, specification, usage
 from .common import ApiError, digest, git, read_json, state_root
 from .forge import adapter, restore
 
@@ -119,13 +119,18 @@ def disposition(state, operation, invocation, stage):
     return 'attention', 'Paused' if operation else 'Activity unverified', 'inspect'
 
 
-def read_issue(path, project, common, number, detail=False):
+def load(path, project, common, number):
     state = read_json(path / 'session.json')
     if (not isinstance(state, dict) or state.get('kind') != 'issue' or state.get('format_version') != 1
             or state.get('git_common_dir') != common or restore(state, 'github') != project
             or type(state.get('issue')) is not int or state['issue'] != number
             or not all(isinstance(state.get(key), str) and state[key] for key in ('id', 'phase', 'title'))):
         raise ApiError('invalid_session', 'Issue workflow identity or format is invalid.')
+    return state
+
+
+def read_issue(path, project, common, number, detail=False):
+    state = load(path, project, common, number)
     operation = operation_status(path, state)
     seconds, coverage, stage, invocation = activity(path, state, operation)
     group, status, action = disposition(state, operation, invocation.get('status'), stage)
@@ -145,15 +150,54 @@ def read_issue(path, project, common, number, detail=False):
                    pr_url=forge.url(project, state['pr']) if state.get('pr') else None,
                    worktree=state.get('worktree'), viewer=state.get('viewer'),
                    error=error.get('message'), usage=usage.summary(path))
+        row['can_plan'] = (operation not in ('running', 'unknown') and invocation.get('status') != 'running'
+                           and issue_settings.can_plan(state))
+        row['body'] = (state.get('assessment_context') or {}).get('issue', {}).get('body')
+        if state['phase'] == 'waiting' and state.get('waiting') == 'answers':
+            assessment = state.get('assessment') or {}
+            # A new assessment is saved before publication, while the previous
+            # round's wait can still be visible. Only show acknowledged questions.
+            if assessment.get('decision') == 'questions':
+                current = state.get('input_digest')
+                action = state.get('actions', {}).get(f'questions:{current}', {})
+                if (current and state.get('applied_assessment') == current
+                        and action.get('status') == 'complete' and action.get('receipt')):
+                    row['questions'] = assessment['questions']
+            elif state.get('execution_blockers'):
+                row['questions'] = state['execution_blockers']
+        plan = state.get('plan')
+        if plan and plan.get('body'):
+            revision = plan['revision']
+            action = state.get('actions', {}).get('plan:' + str(revision), {})
+            document = plan['body']
+            record = state.get('specifications', {}).get(str(revision))
+            if (plan.get('digest') != specification.fingerprint(document)
+                    or record and record.get('digest') != plan['digest']):
+                row['plan_error'] = 'The saved specification does not match its digest.'
+            else:
+                try:
+                    if record:
+                        document = specification.read(path / 'specifications' / f'revision-{revision}.md', record)
+                    row['plan'] = dict(revision=revision, body=document,
+                                       published=bool(action.get('receipt') and action.get('status') == 'complete'))
+                except ApiError as exc:
+                    row['plan_error'] = str(exc)
     return row
 
 
 def dispatch(request):
-    detail = request['command'] == 'issue-status'
+    detail = request['command'] in ('issue-status', 'issue-settings')
+    for key in ('include_open', 'refresh', 'lookup'):
+        if key in request and type(request[key]) is not bool:
+            raise ApiError('invalid_request', key + ' must be a Boolean.')
+    refresh, after = request.get('refresh'), request.get('after')
+    if ((detail and (refresh or after is not None)) or (refresh and after is not None)
+            or (request.get('lookup') and request['command'] != 'issue-status')):
+        raise ApiError('invalid_request', 'Choose one issue lookup, refresh or next page request.')
     number = request.get('issue')
     if (request.get('pr') is not None or (detail and (type(number) is not int or number < 1))
             or (not detail and number is not None)):
-        raise ApiError('invalid_request', 'Use a positive issue number for issue-status only.')
+        raise ApiError('invalid_request', 'Use a positive issue number for issue-status or issue-settings only.')
     cwd = request.get('cwd', '.')
     common = git(['rev-parse', '--path-format=absolute', '--git-common-dir'], cwd=cwd).stdout.strip()
     root = state_root()
@@ -168,10 +212,21 @@ def dispatch(request):
     project = review_target.project_for(repository, 'github')
     base = directory(root, project, common)
     if detail:
+        path = base / f'issue-{number}'
+        saved = (path / 'session.json').exists()
+        if request['command'] == 'issue-settings':
+            return issue_settings.preview(request, load(path, project, common, number) if saved else {})
+        if not saved and (request.get('include_open') or request.get('lookup')):
+            return issue_discovery.detail(base, project, cwd, number, request.get('lookup'))
         try:
-            return read_issue(base / f'issue-{number}', project, common, number, detail=True)
+            return read_issue(path, project, common, number, detail=True)
         except INVALID as exc:
             raise ApiError('invalid_session', f'Cannot read saved workflow for issue #{number}.') from exc
+    browser = {}
+    if refresh or after is not None:
+        browser = issue_discovery.page(base, project, cwd, after)
+    elif request.get('include_open'):
+        browser = issue_discovery.cached(base)
     rows = []
     for path in base.glob('issue-*'):
         if not re.fullmatch(r'issue-[1-9][0-9]*', path.name) or not (path / 'session.json').is_file():
@@ -183,4 +238,11 @@ def dispatch(request):
             rows.append(dict(issue=number, title='Unreadable workflow', group='attention',
                              status='Invalid saved state', next_action='inspect'))
     rows.sort(key=lambda row: (GROUPS.index(row['group']), -row['issue']))
-    return dict(repository=project.repository, issues=rows)
+    result = dict(repository=project.repository, issues=rows)
+    if browser:
+        local = {row['issue'] for row in rows}
+        result.update(checked_at=browser['checked_at'], after=browser['after'], total=browser['total'],
+                      open_issues=[dict(issue=r['issue'], title=r['title'], author=r['author'],
+                                        updated_at=r['updated_at'], group='open')
+                                   for r in browser['issues'] if r['issue'] not in local])
+    return result

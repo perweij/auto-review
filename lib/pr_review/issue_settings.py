@@ -185,3 +185,71 @@ def retain_review_choices(run):
         elif old != slot:
             emit('progress', message=f"Keeping completed {stage}: {old['provider']} / {old['model']} ({old['effort']}); changed choices apply when it next needs to run.")
     versions.pop('synthesis', None)  # Unfinished synthesis always uses the requested choice.
+
+
+def saved_configuration(state):
+    from . import settings
+    saved = state.get('configuration')
+    return settings.validate(settings.from_manifest({'configuration': saved})) if saved else None
+
+
+def saved_choices(state, owner):
+    """Preserve pending workflow choices until the linked Owner adopts them."""
+    attached = owner and owner.get('issue_workflow') == state.get('id')
+    pending = any(t['status'] == 'pending' for t in state.get('settings_transitions', []))
+    if attached and not pending:
+        return owner['settings']
+    return state.get('owner_settings') or (owner['settings'] if owner else None)
+
+
+def options(request):
+    from . import cli_settings, issue_resources, review_history, settings
+    value = request.get('issue_options', {})
+    allowed = {'planning', 'planning_review', 'planning_synthesis', 'fix', 'processing',
+               'reviewer_slots', 'synthesis_tests', 'max_repair_cycles', *cli_settings.LIMITS}
+    if not isinstance(value, dict) or set(value) - allowed:
+        raise ApiError('invalid_request', 'Invalid issue settings.')
+    settings.validate(value)
+    issue_resources.validate(value)
+    review_history.controls(value)
+    return value
+
+
+def preview(request, state):
+    """Resolve the same named defaults, inheritance and overrides as issue-run."""
+    from . import cli_settings, owner_state, settings
+    from .common import read_json
+    from .forge import restore
+    from pathlib import Path
+    owner = None
+    if state.get('owner'):
+        path = Path(state['owner']).resolve()
+        if not path.is_relative_to(owner_state.root()):
+            raise ApiError('invalid_session', 'Invalid Owner session.')
+        owner = read_json(path / 'session.json', {})
+        if (owner.get('kind') != 'owner' or restore(owner) != restore(state)
+                or owner.get('git_common_dir') != state['git_common_dir'] or owner.get('pr') != state.get('pr')
+                or owner.get('issue_workflow') != state['id']):
+            raise ApiError('invalid_session', 'Owner session does not match the issue.')
+    changes = options(request)
+    saved = saved_configuration(state)
+    def resolve(preset, edits):
+        config = cli_settings.resolve(preset, saved, issue=True,
+                                      owner=saved_choices(state, owner), resources=state.get('resources'),
+                                      overrides=edits)
+        result = cli_settings.effective(config)
+        result.pop('suggested_changes', None)
+        result.update({k: config['_named'][k] for k in cli_settings.LIMITS})
+        result['max_repair_cycles'] = edits.get('max_repair_cycles',
+            state.get('review_progress', {}).get('max_repair_cycles', state.get('planning_repair_limit', 3)))
+        return result
+    presets = {} if state else {name: resolve({name: True}, {}) for name in settings.PRESETS}
+    return dict(settings=resolve({}, changes), presets=presets,
+                session_id=state.get('id'), sequence=state.get('sequence'),
+                defaults={p: cli_settings.default_choice(p + '-1') for p in ('claude', 'codex')})
+
+
+def can_plan(state):
+    return (state.get('phase') in ('waiting', 'intake') and not state.get('approval')
+            and not state.get('owner') and not state.get('execution_engine')
+            and not any(a.get('status') == 'submitting' for a in state.get('actions', {}).values()))

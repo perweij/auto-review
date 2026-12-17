@@ -1,4 +1,4 @@
-"""Read-only workflow monitoring across the CLI and API."""
+"""Workflow monitoring, explicit GitHub discovery and planning."""
 import json
 import os
 from pathlib import Path
@@ -214,10 +214,150 @@ with operation(dict(kind='issue-run', session=str(path), session_id=state['id'],
     def test_capabilities_and_invalid_combinations(self):
         capabilities = dispatch({'command': 'capabilities'})
         self.assertIn('issue-inbox', capabilities['features'])
-        for command in ('issue-discover', 'issue-status'):
+        self.assertIn('issue-planning', capabilities['features'])
+        for command in ('issue-discover', 'issue-status', 'issue-settings'):
             self.assertIn(command, capabilities['commands'])
             with self.assertRaises(ApiError):
                 dispatch(dict(self.request, command=command, forge='gitlab'))
         for args in (('-i', '1'), ('--yolo',), ('--generate-json-config', 'new.json'), ('--max-runtime', 'none')):
             self.assertEqual(2, self.cli(*args).returncode)
         self.assertFalse((self.cwd / 'new.json').exists())
+
+    @staticmethod
+    def response(numbers=(), after=None, *, headers='', errors=None, single=False):
+        nodes = [dict(number=n, title=f'Title {n}', body=f'Body {n}', state='OPEN',
+                      updatedAt='2026-01-02T00:00:00Z', author={'login': 'octo'}) for n in numbers]
+        repo = {'nameWithOwner': 'Org/Repo'}
+        if single:
+            repo['issue'] = nodes[0]
+        else:
+            repo['issues'] = dict(nodes=nodes, totalCount=109, pageInfo=dict(hasNextPage=bool(after), endCursor=after))
+        payload = {'data': {'repository': repo}}
+        if errors:
+            payload['errors'] = errors
+        return subprocess.CompletedProcess([], 0, 'HTTP/2.0 200 OK\r\n' + headers + '\r\n\r\n' + json.dumps(payload), '')
+
+    def test_explicit_pages_deduplicate_and_preserve_local_list(self):
+        self.save(3)
+        request = dict(self.request, include_open=True)
+        with patch('pr_review.issue_discovery.command', side_effect=[
+                self.response(range(1, 51), 'abc'), self.response(range(50, 100), 'xyz'),
+                self.response(range(100, 110)), self.response([122], single=True)]) as gh:
+            self.assertEqual([], dispatch(request)['open_issues'])
+            self.assertEqual(0, gh.call_count)
+            first = dispatch(dict(request, refresh=True))
+            self.assertEqual(49, len(first['open_issues']))
+            self.assertEqual(first, dispatch(request))
+            self.assertEqual('Body 2', dispatch(dict(request, command='issue-status', issue=2))['body'])
+            self.assertEqual(1, gh.call_count)
+            self.assertIn('first:50', json.loads(gh.call_args.kwargs['input_text'])['query'])
+            second = dispatch(dict(request, after='abc'))
+            self.assertEqual(98, len(second['open_issues']))
+            self.assertEqual('abc', json.loads(gh.call_args.kwargs['input_text'])['variables']['after'])
+            with self.assertRaises(ApiError):
+                dispatch(dict(request, after='abc'))
+            last = dispatch(dict(request, after='xyz'))
+            self.assertIsNone(last['after'])
+            self.assertEqual(108, len(last['open_issues']))
+            self.assertEqual(3, gh.call_count)
+            direct = dict(request, command='issue-status', issue=122)
+            self.assertEqual('Body 122', dispatch(dict(direct, lookup=True))['body'])
+            self.assertEqual('Title 122', dispatch(direct)['title'])
+            self.save(122)
+            self.assertEqual('attention', dispatch(dict(direct, lookup=True))['group'])
+            self.assertEqual(4, gh.call_count)
+            self.assertNotIn('open_issues', json.loads(self.cli('--json').stdout))
+
+    def test_throttle_and_failed_refresh_retain_cache(self):
+        request = dict(self.request, include_open=True)
+        for header, delay in [('Retry-After: 120', 120),
+                              ('X-RateLimit-Remaining: 0\r\nX-RateLimit-Reset: 1300', 300), ('', 60)]:
+            with self.subTest(header=header), patch('pr_review.issue_discovery.time.time', return_value=1000) as clock, \
+                    patch('pr_review.issue_discovery.command', side_effect=[
+                        self.response([4]), self.response([6], headers=header, errors=[{'message': 'rate limit'}]),
+                        self.response([9])]) as gh:
+                clock.return_value = 2000
+                saved = dispatch(dict(request, refresh=True))
+                clock.return_value = 1000
+                for _ in range(2):
+                    with self.assertRaises(ApiError) as err:
+                        dispatch(dict(request, refresh=True))
+                    self.assertEqual('rate_limited', err.exception.code)
+                    self.assertEqual(1000 + delay, err.exception.details['retry_at'])
+                    self.assertEqual(saved, dispatch(request))
+                self.assertEqual(2, gh.call_count)
+                clock.return_value = 1001 + delay
+                self.assertEqual(9, dispatch(dict(request, refresh=True))['open_issues'][0]['issue'])
+
+    def test_refresh_lock_and_invalid_response(self):
+        request = dict(self.request, refresh=True)
+        partial = self.response([3])
+        partial.stdout = partial.stdout.replace('"author": {"login": "octo"}', '"author": []')
+        with patch('pr_review.issue_discovery.command', side_effect=[
+                self.response([2]), self.response([1], errors=[{'message': 'not permitted'}]), partial]) as gh:
+            saved = dispatch(request)
+            with locked(self.base / 'open.lock'), self.assertRaises(ApiError):
+                dispatch(request)
+            self.assertEqual(1, gh.call_count)
+            for code in ('github_error', 'invalid_response'):
+                with self.assertRaises(ApiError) as err:
+                    dispatch(request)
+                self.assertEqual(code, err.exception.code)
+                self.assertEqual(saved, dispatch(dict(self.request, include_open=True)))
+
+    def test_last_successful_request_blocks_more_until_reset(self):
+        headers = 'X-RateLimit-Remaining: 0\r\nX-RateLimit-Reset: 1300'
+        with patch('pr_review.issue_discovery.time.time', return_value=1000), \
+                patch('pr_review.issue_discovery.command', return_value=self.response([3], 'next', headers=headers)) as gh:
+            result = dispatch(dict(self.request, refresh=True))
+            self.assertEqual(3, result['open_issues'][0]['issue'])
+            with self.assertRaises(ApiError) as err:
+                dispatch(dict(self.request, after='next'))
+            self.assertEqual(1300, err.exception.details['retry_at'])
+            self.assertEqual(1, gh.call_count)
+
+    def test_issue_preferences_presets_and_overrides_are_provisional(self):
+        from pr_review import cli_settings
+        request = dict(self.request, command='issue-settings', issue=3)
+        view = dispatch(request)
+        for preset in ('economical', 'expensive'):
+            named = cli_settings.resolve({preset: True}, issue=True)
+            for role in ('planning', 'planning_review', 'fix', 'processing', 'reviewer_slots'):
+                self.assertEqual(named[role], view['presets'][preset][role])
+        choice = dict(provider='claude', model='opus', effort='medium')
+        edits = dict(fix=choice, planning_synthesis=choice, planning_review=None, max_repair_cycles=6,
+                     reviewer_slots=[dict(choice, id='reviewer-1')], max_runtime='2h')
+        changed = dispatch(dict(request, issue_options=edits))['settings']
+        for k, v in edits.items():
+            self.assertEqual(v, changed[k])
+        for bad in (dict(max_repair_cycles=-1), dict(fix={}), dict(unknown=1), dict(max_runtime='-1h')):
+            with self.assertRaises(ApiError):
+                dispatch(dict(request, issue_options=bad))
+        self.assertFalse(self.base.exists())
+
+    def test_planning_checks_eligibility_and_races_before_saving(self):
+        from test_issues import facts
+        request = dict(self.request, command='issue-run', issue=12, plan_only=True, expected_session='new')
+        with patch('pr_review.issues.collect_eligibility_facts', return_value=dict(facts(), permission=False)), \
+                patch('pr_review.issues.Workflow.run', side_effect=AssertionError):
+            self.assertEqual('ineligible', dispatch(request)['outcome'])
+            self.assertFalse(self.base.exists())
+            path = self.save(12, viewer='author') / 'session.json'
+            original = path.read_bytes()
+            for fields in ({}, dict(expected_session='id-12', expected_sequence=2), dict(approve=1),
+                           dict(yolo=True), dict(rerun_planning=['planner'])):
+                with self.assertRaises(ApiError):
+                    dispatch(dict(request, **fields))
+            self.assertEqual(original, path.read_bytes())
+
+    def test_only_confirmed_current_questions_replace_earlier_blockers(self):
+        state = dict(waiting='answers', assessment=dict(decision='questions', questions=['Current question?']),
+                     execution_blockers=['Old blocker'], input_digest='new', applied_assessment='old')
+        self.save(12, **state)
+        self.assertNotIn('questions', self.detail(12))
+        state.update(applied_assessment='new', actions={'questions:new': dict(status='submitting')})
+        self.save(12, **state)
+        self.assertNotIn('questions', self.detail(12))
+        state['actions']['questions:new'].update(status='complete', receipt={'id': 42})
+        self.save(12, **state)
+        self.assertEqual(['Current question?'], self.detail(12)['questions'])

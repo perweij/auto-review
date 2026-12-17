@@ -607,6 +607,34 @@ class QuestionPublicationRecoveryTest(unittest.TestCase):
     def saved(self):
         return Workflow(self.req, self.repo, self.f).state
 
+    def test_plan_only_publishes_questions_and_plan_without_consuming_approval(self):
+        from pr_review import issue_inbox
+        self.lost = False
+        request = dict(self.req, plan_only=True, expected_session='new')
+        def detail():
+            flow = Workflow(self.req, self.repo, self.f)
+            return issue_inbox.read_issue(flow.path, self.repo.project, str(self.root), 12, detail=True)
+        with patch('pr_review.cli_settings.validate_models'), patch.object(Workflow, 'execute_approved', side_effect=AssertionError):
+            self.assertEqual('answers', dispatch(request)['outcome'])
+            self.assertEqual(self.assessment['questions'], detail()['questions'])
+            self.remote.append({'id': 42, 'body': 'Choose A', 'user': {'login': 'author'}, 'created_at': '2026-11-01'})
+            self.assessment.update(decision='plan', questions=[], plan='Implement behavior.', acceptance=['Correct output'])
+            request.update(expected_session=self.saved()['id'], expected_sequence=self.saved()['sequence'])
+            self.assertEqual('approval', dispatch(request)['outcome'])
+            self.assertTrue(detail()['plan']['published'])
+            self.assertEqual(self.saved()['plan']['body'], detail()['plan']['body'])
+            self.remote.append({'id': 43, 'body': '/fix-issue approve 1', 'user': {'login': 'author'}, 'created_at': '2026-11-02'})
+            request.update(expected_sequence=self.saved()['sequence'])
+            self.assertEqual('approval', dispatch(request)['outcome'])
+            self.assertNotIn('approval', self.saved())
+            self.assertNotIn('command_signals', self.saved())
+            self.assertEqual(2, self.posts)
+            document = Path(self.saved()['specifications']['1']['path'])
+            document.chmod(0o600)
+            document.write_text('Modified')
+            self.assertIn('plan_error', detail())
+            self.assertNotIn('plan', detail())
+
     def test_accepted_question_recovers_before_assessment_identity(self):
         self.assertEqual('uncertain', dispatch(self.req)['outcome'])
         original = self.saved()['input_digest']
@@ -1482,6 +1510,24 @@ class IssueIntegrationTest(unittest.TestCase):
         request = {**self.without_flags(), **vars(parser().parse_args(['-i', '12', *args]))}
         cli_settings.prepare(request, issue=True)
         return request
+
+    def test_structured_planning_settings_survive_cli_approval_and_owner_resume(self):
+        from pr_review.application import dispatch as application
+        choice = dict(provider='claude', model='sonnet', effort='high')
+        request = dict(self.without_flags(), plan_only=True, expected_session='new',
+                       issue_options=dict(fix=choice, max_repair_cycles=7))
+        with patch('pr_review.cli_settings.validate_models'):
+            self.assertEqual('approval', dispatch(request)['outcome'])
+            saved = self.interrupt_recorded_implementation(self.terminal_request('--approve', '1'))
+            self.assertEqual(choice, saved['settings']['fix'])
+            self.assertEqual(7, saved['batches'][-1]['max_repair_cycles'])
+            preview = application(dict(self.without_flags(), command='issue-settings'))
+            self.assertEqual(choice, preview['settings']['fix'])
+            changed = dict(choice, effort='medium')
+            after = self.interrupt_recorded_implementation(dict(self.without_flags(), issue_options=dict(fix=changed)))
+            self.assertEqual(changed, after['settings']['fix'])
+            self.assertEqual(saved['batches'][-1]['id'], after['batches'][-1]['id'])
+            self.assertEqual(1, len(self.assessments))
 
     def test_named_issue_roles_summary_and_attached_owner_before_planning(self):
         from contextlib import redirect_stderr

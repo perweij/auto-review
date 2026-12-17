@@ -449,6 +449,10 @@ class Workflow:
             return False
         if state.get('waiting') == 'answers':
             return False
+        if self.request.get('plan_only'):
+            # A matching approval can already exist on GitHub. Planning never consumes it.
+            state.update(phase='waiting', waiting='approval')
+            return False
         if self.request.get('approve') is not None:
             if self.request['approve'] != state['plan']['revision']:
                 raise ApiError('stale_approval', 'Approve the current published revision.')
@@ -589,6 +593,8 @@ class Workflow:
                             if b['items'] == keys and not execution_complete(b, current_discussion=False)), None)
             request = {'items': keys, 'auto_commit': True, 'issue_harness': True,
                        'trusted_snapshot': self.request.get('trusted_snapshot')}
+            if not data['batches'] and 'planning_repair_limit' in state:
+                request['max_repair_cycles'] = state['planning_repair_limit']
             for control in ('max_repair_cycles', 'retry_review_adjudication'):
                 if control in self.request:
                     request[control] = self.request[control]
@@ -718,9 +724,7 @@ class Workflow:
         from . import cli_settings
         self.previous_terminal_configuration = None
         state = self.state
-        saved = state.get('configuration')
-        if saved:
-            saved = settings.validate(settings.from_manifest({'configuration': saved}))
+        saved = issue_settings.saved_configuration(state)
         owner = None
         owner_path = state.get('owner')
         if not owner_path and (state.get('pr') or self.facts.get('pr')):
@@ -734,17 +738,15 @@ class Workflow:
                 owner = session.load()
         # Until attachment, requested workflow settings must survive the approval
         # wait; an unrelated pre-existing Owner still has its previous choices.
-        attached = owner and owner.get('issue_workflow') == state['id']
-        pending = any(t['status'] == 'pending' for t in state.get('settings_transitions', []))
-        saved_owner = (state.get('owner_settings') if pending else owner['settings'] if attached else
-                       state.get('owner_settings') or (owner['settings'] if owner else None))
+        saved_owner = issue_settings.saved_choices(state, owner)
         if saved and not saved.get('_named'):
             # Record the pre-override meaning of legacy role choices so adding
             # terminal names cannot itself invalidate an approved assessment.
             self.previous_terminal_configuration = cli_settings.resolve(
                 {}, saved, issue=True, owner=saved_owner, resources=state.get('resources'))
         configuration = cli_settings.resolve(self.request, saved, issue=True, owner=saved_owner,
-                                             resources=state.get('resources'))
+                                             resources=state.get('resources'),
+                                             overrides=self.request.get('issue_options'))
         desired = {**(saved_owner or owner_state.default_settings({})),
                    'fix': configuration['fix'], 'final_review': settings.final_review_from(configuration)}
         desired = owner_state.validate_settings(desired)
@@ -791,6 +793,8 @@ class Workflow:
         self.record_settings_change(configuration, desired)
         state['configuration'] = configuration
         state['owner_settings'] = desired
+        if self.request.get('plan_only') and 'max_repair_cycles' in self.request:
+            state['planning_repair_limit'] = self.request['max_repair_cycles']
         limits = {key: configuration['_named'][key] for key in cli_settings.LIMITS}
         self.request.update(limits)
         if state.get('resources') is not None:
@@ -1018,7 +1022,8 @@ class Workflow:
             state['phase'] = previous_phase
         state.pop('error', None)
         from . import issue_signals
-        issue_signals.acknowledge(self)
+        if not self.request.get('plan_only'):
+            issue_signals.acknowledge(self)
         self.reconcile_review_rerun()
         identity_updates = self.configuration_identity_updates(previous_configuration, configuration)
         projected_state = {**state, **identity_updates}
@@ -1063,8 +1068,9 @@ class Workflow:
                     if not execution_complete(batch):
                         issue_harness.require_supported(batch)
         planned = self.plan()
-        issue_signals.explain(self)
-        if not planned:
+        if not self.request.get('plan_only'):
+            issue_signals.explain(self)
+        if not planned or self.request.get('plan_only'):
             if getattr(self, 'terminal_models_pending', False):
                 self.report_terminal_configuration()
             return self.result(state.get('waiting') or state['phase'], 0 if state['phase'] == 'complete' else 3 if state['phase'] == 'blocked' else 2,
@@ -1151,6 +1157,19 @@ class Workflow:
 
 
 def dispatch(request):
+    if 'plan_only' in request and type(request['plan_only']) is not bool:
+        raise ApiError('invalid_request', 'plan_only must be a Boolean.')
+    if request.get('plan_only') or 'issue_options' in request:
+        if request['command'] != 'issue-run':
+            raise ApiError('invalid_request', 'Planning and model overrides require issue-run.')
+        if request.get('plan_only') and (not request.get('issue') or request.get('pr') or
+                any(request.get(k) for k in ('force', 'yolo', 'approve', 'adopt', 'rerun_review',
+                                             'rerun_planning', 'retry_review_adjudication'))):
+            raise ApiError('invalid_request', 'Planning requires one issue without execution or approval options.')
+        options = issue_settings.options(request)
+        request = dict(request, _cli_config=True)
+        if 'max_repair_cycles' in options:
+            request['max_repair_cycles'] = options['max_repair_cycles']
     issue_settings.reruns(request)
     if request.get('retry_absent') is not None and (
             request.get('command') != 'issue-recover' or not isinstance(request['retry_absent'], str) or not request['retry_absent']):
@@ -1173,6 +1192,18 @@ def dispatch(request):
     with locked(lock), ExitStack() as run:
         flow = Workflow(request, repo, facts)
         flow.eligibility = evaluate_eligibility({**facts, 'workflow': flow.state if flow.file.exists() else None}, EligibilityPolicy(request.get('force', False)))
+        if request.get('plan_only'):
+            expected = request.get('expected_session')
+            if expected == 'new':
+                if flow.file.exists():
+                    raise ApiError('stale_revision', 'This issue already has a workflow. Open its current status.')
+            elif (not expected or flow.new_session or expected != flow.state['id']
+                  or type(request.get('expected_sequence')) is not int
+                  or request['expected_sequence'] != flow.state['sequence']
+                  or not issue_settings.can_plan(flow.state)):
+                raise ApiError('stale_revision', 'Planning state changed. Reload the issue before continuing.')
+            if flow.eligibility['eligibility'] != 'eligible':
+                return dict(outcome='ineligible', exit_code=3, eligibility=flow.eligibility)
         if request['command'] == 'issue-eligibility':
             return flow.eligibility
         if request['command'] == 'issue-read':

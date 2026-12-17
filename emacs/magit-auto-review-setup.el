@@ -70,45 +70,74 @@ When nil, a sole reviewer is used, or Codex for a pair."
   (when (and transient--prefix
              (eq (current-buffer) magit-auto-review--setup-owner)
              (memq (oref transient--prefix command)
-                   (list 'magit-auto-review-setup-menu 'magit-auto-review--choice-menu
-                         (plist-get magit-auto-review--choice-adapter :menu))))
+                   (cl-list* 'magit-auto-review-setup-menu 'magit-auto-review--choice-menu
+                             (plist-get magit-auto-review--choice-adapter :menu)
+                             (plist-get magit-auto-review--choice-adapter :extra-menus))))
     (transient--refresh-transient)))
 
-(defun magit-auto-review--latest-codex-model (model effort)
-  "Return MODEL or a newer version in the same family supporting EFFORT."
-  (let ((pattern (rx string-start "gpt-" (group (+ digit) (* "." (+ digit)))
-                     "-" (group (+ (any "a-z0-9-"))) string-end))
-        (case-fold-search nil))
+(defun magit-auto-review--model-version (provider model)
+  "Return (FAMILY . VERSION) for known versioned IDs, leaving aliases alone."
+  (let ((case-fold-search nil))
     (save-match-data
-      (when (and model (string-match pattern model))
-        (let ((family (match-string 2 model))
-              (version (match-string 1 model)))
-          (dolist (entry (alist-get 'models (alist-get 'codex magit-auto-review--setup-catalogs)))
-            (let ((candidate (alist-get 'value entry)))
-              (when (and (member effort (alist-get 'efforts entry))
-                         (string-match pattern candidate)
-                         (equal family (match-string 2 candidate))
-                         (version< version (match-string 1 candidate)))
-                (setq version (match-string 1 candidate)
-                      model candidate)))))))
+      (cond
+       ((and (equal provider "codex")
+             (string-match (rx string-start "gpt-" (group (+ digit) (* "." (+ digit)))
+                               (optional "-" (group (+ (any "a-z0-9-")))) string-end) model))
+        (cons (or (match-string 2 model) "") (match-string 1 model)))
+       ((and (equal provider "claude")
+             (string-match (rx string-start "claude-" (group (+ lower)) "-"
+                               (group (+ digit)) (optional (any ".-") (group (** 1 3 digit)))
+                               (optional "-" (group (= 8 digit))) string-end) model))
+        ;; A dated release of major version 4 precedes 4.1.
+        (cons (match-string 1 model)
+              (string-join (list (match-string 2 model) (or (match-string 3 model) "0")
+                                 (or (match-string 4 model) "0")) ".")))))))
+
+(defun magit-auto-review--newest-versions (provider &optional effort)
+  "Index PROVIDER's newest catalog entry per family, optionally requiring EFFORT."
+  (let ((newest (make-hash-table :test #'equal)))
+    (dolist (entry (alist-get 'models (alist-get (intern provider) magit-auto-review--setup-catalogs)))
+      (when-let* ((id (magit-auto-review--model-version provider (alist-get 'value entry))))
+        (let ((best (gethash (car id) newest)))
+          (when (and (or (not effort) (member effort (alist-get 'efforts entry)))
+                     (or (not best) (version< (car best) (cdr id))))
+            (puthash (car id) (cons (cdr id) entry) newest)))))
+    newest))
+
+(defun magit-auto-review--latest-model (provider model effort)
+  "Find the newest version of MODEL in PROVIDER's catalog compatible with EFFORT."
+  (if-let* ((current (and model (magit-auto-review--model-version provider model)))
+            (best (gethash (car current) (magit-auto-review--newest-versions provider effort)))
+            ((version< (cdr current) (car best))))
+      (alist-get 'value (cdr best))
     model))
 
-(defun magit-auto-review--upgrade-codex-model (role)
-  "Advance ROLE to the newest compatible version of its Codex family."
-  (when (equal (alist-get 'provider role) "codex")
-    (setf (alist-get 'model role)
-          (magit-auto-review--latest-codex-model (alist-get 'model role) (alist-get 'effort role)))))
+(defun magit-auto-review--listed-models (provider)
+  "Hide older versions in selectors only. Saved choices need the full catalog."
+  (let ((newest (magit-auto-review--newest-versions provider)))
+    (cl-remove-if
+     (lambda (entry)
+       (when-let* ((id (magit-auto-review--model-version provider (alist-get 'value entry))))
+         (not (eq entry (cdr (gethash (car id) newest))))))
+     (alist-get 'models (alist-get (intern provider) magit-auto-review--setup-catalogs)))))
 
-(defun magit-auto-review--refresh-model-defaults ()
-  "Update only inherited draft choices after fresh Codex discovery."
+(defun magit-auto-review--upgrade-model (role provider)
+  "Advance ROLE to the newest compatible version offered by PROVIDER."
+  (when (equal (alist-get 'provider role) provider)
+    (setf (alist-get 'model role)
+          (magit-auto-review--latest-model provider (alist-get 'model role) (alist-get 'effort role)))))
+
+(defun magit-auto-review--refresh-model-defaults (provider)
+  "Update inherited draft choices after fresh discovery for PROVIDER."
   (dolist (field magit-auto-review--setup-auto-models)
-    (magit-auto-review--upgrade-codex-model (car (magit-auto-review--choice-target field))))
+    (magit-auto-review--upgrade-model (car (magit-auto-review--choice-target field)) provider))
   ;; Reviewer provider changes and automatic processing use the legacy defaults.
   ;; Keep their provenance in sync so they cannot override an edited slot.
-  (when (and magit-auto-review--setup-auto-models (not magit-auto-review--choice-adapter))
+  (when (and (equal provider "codex") magit-auto-review--setup-auto-models
+             (not magit-auto-review--choice-adapter))
     (let* ((settings magit-auto-review--setup-settings)
-           (model (magit-auto-review--latest-codex-model
-                   (alist-get 'codex_model settings) (alist-get 'codex_effort settings))))
+           (model (magit-auto-review--latest-model
+                   "codex" (alist-get 'codex_model settings) (alist-get 'codex_effort settings))))
       (setf (alist-get 'codex_model settings) model
             (alist-get 'codex_model (alist-get '_compatibility settings)) model))))
 
@@ -133,8 +162,9 @@ When nil, a sole reviewer is used, or Codex for a pair."
                     (setf (alist-get (intern provider) magit-auto-review--setup-catalogs) result
                           (alist-get (intern provider) magit-auto-review--setup-status) 'ready)
                     (puthash (list magit-auto-review-executable provider) result magit-auto-review--catalog-cache)
-                    (when (equal provider "codex")
-                      (magit-auto-review--refresh-model-defaults))
+                    (when (or (equal provider "codex")
+                              (plist-get magit-auto-review--choice-adapter :all-providers))
+                      (magit-auto-review--refresh-model-defaults provider))
                     (magit-auto-review--setup-redraw)))
                 (lambda (error)
                   (when (eq token magit-auto-review--setup-token)
@@ -335,7 +365,7 @@ When nil, a sole reviewer is used, or Codex for a pair."
           ((or (eq field 'synthesis_tests) (eq property 'synthesis_tests)) '(("focused" . "Focused checks") ("full" . "Permit one full-suite attempt")))
           ((eq property 'model)
            (mapcar (lambda (m) (cons (alist-get 'value m) (format "%s (%s)" (alist-get 'label m) (alist-get 'value m))))
-                   (alist-get 'models (alist-get (intern provider) magit-auto-review--setup-catalogs))))
+                   (magit-auto-review--listed-models provider)))
           ((eq property 'effort)
            (mapcar (lambda (e) (cons e e))
                    (alist-get 'efforts (magit-auto-review--setup-model-for provider (alist-get 'model role))))))))

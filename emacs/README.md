@@ -93,23 +93,67 @@ Choose the repository if the checkout has several GitHub projects.
 
 The inbox shows saved `fix-issue` workflows, including ones started from a
 terminal. Issues needing your attention appear first, followed by running work,
-PRs ready for review, and a folded group of completed workflows.
+PRs ready for review, and a folded group of completed workflows. **Open GitHub
+issues** appears below them. An issue with a saved workflow appears only in
+its workflow group.
 
-- `RET` opens the selected issue's status, next action, account, links, worktree
-  and recorded model usage in a separate buffer. Press `RET` on the worktree
-  path to open it in Dired.
-- `TAB` folds or expands a section. `q` returns to the previous buffer.
-- `g` reloads local state. A visible buffer with running work checks for updates
-  every 10 seconds. Use `g` to discover work started after an idle inbox opened.
+- Opening the inbox reads the local cache. Press `g` in the inbox to fetch
+  the 50 most recently updated open issues. Press `RET` on **Load more** for
+  another page. Each page costs one GitHub GraphQL request. A failed refresh
+  keeps the previous list and timestamp. A new `g` starts again at page one.
+- `? o` opens an issue by number. An issue outside the saved workflows and
+  current pages needs a separate GitHub lookup.
+- `RET` opens an issue in a separate buffer with its description and GitHub
+  link. Saved workflows also show status, next action, account, worktree and
+  recorded model usage. Press `RET` on the worktree path to open it in Dired.
+- **Issue description** and **Specification** start folded. Press `TAB` on
+  either heading to expand or fold it. `q` returns to the previous buffer.
+- `g` in the detail buffer reloads local state. Visible buffers with running
+  workflows check local state every 10 seconds. These checks use no GitHub
+  quota. See [local workflow status](../docs/manual.md#local-workflow-status).
+
+### Start or reassess a plan
+
+Press `?` on an issue to see available actions and the selected models.
+For a new issue, the menu loads provider metadata and updates inherited
+models to the newest version in each family that supports the selected effort.
+Planning becomes available when the displayed choices are valid. If discovery
+fails, use `s g` to retry. Use `b` to read the GitHub discussion.
+Use `p` to start planning. After
+confirmation, the backend checks eligibility for this issue, then runs the
+planning workflow asynchronously. It can post comments on GitHub. Closing
+the detail buffer leaves planning running.
+
+If questions appear, answer on GitHub, then press `? p` to reassess.
+If a plan appears, inspect its exact specification, revision and publication
+status. Planning from Emacs stops before implementation even when an approval
+comment already exists. Use [`fix-issue`](../docs/manual.md#issue-fixing)
+for approval, implementation, execution resume or recovery.
+
+### Choose issue settings
+
+Before planning, use `? s`. Select a numbered role to change its provider,
+model or effort. The menu shows how to enable a second reviewer or planning
+review and how to select a separate planning synthesis model. Use `-` in
+those roles to disable them or restore synthesis to the planner. You can
+also set the synthesis test policy, repair allowance, runtime and weekly
+quota limits.
+
+For a new workflow, `e` and `x` preview the terminal Economical and Expensive
+presets in the draft, with the same version updates. Check the assignments,
+then press `RET` to keep edits
+in this buffer or `q` to discard them. Use `? p` to submit the choices.
+Saved workflows reuse their settings, including individual CLI overrides.
+
+The Issues, Reviewer and Owner model menus list only the newest version of
+each recognized family. For example, when Sol 6.1 and 6.2 are available,
+the menu offers Sol 6.2. Other families and unversioned aliases stay visible.
+Saved and manually chosen versions retain their own effort choices while
+the provider still offers them.
 
 **Model usage** groups calls by role, provider, model and effort. Rows follow
 the first recorded call for each combination. A later repair using the same
 settings adds to the original row. Parallel calls can appear in either order.
-
-The inbox is read-only. Continue to start, approve and resume work with
-[`fix-issue`](../docs/manual.md#issue-fixing). Neither opening nor refreshing
-the inbox contacts GitHub. See [local workflow status](../docs/manual.md#local-workflow-status)
-for timing and liveness details.
 
 ## Discuss a finding
 
