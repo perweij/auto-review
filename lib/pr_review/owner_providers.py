@@ -5,7 +5,7 @@ from pathlib import Path
 import tempfile
 import uuid
 
-from . import fixer_sessions, owner_scope, usage
+from . import fixer_sessions, owner_depth, owner_scope, usage
 from .common import ApiError, ROOT, command, digest, now, read_json
 from .events import emit
 from .models import discover
@@ -32,7 +32,8 @@ PLAN = obj({"tasks": {"type": "array", "items": obj({"id": TEXT, "items": STRING
     "expected": {"type": "array", "items": obj({"item": TEXT, "outcome": TEXT})}})}})
 RESULT = obj({"summary": TEXT, "outcomes": OUTCOMES, "checks": STRINGS,
               "verification_cases": CASES, "case_results": CASE_RESULTS,
-              "complete": {"type": "boolean"}, "blocking": STRINGS})
+              "complete": {"type": "boolean"}, "blocking": STRINGS,
+              "maintainer_question": {"type": ["string", "null"]}})
 REVIEW = obj({"summary": TEXT, "outcomes": OUTCOMES, "checks": STRINGS, "case_results": CASE_RESULTS,
               "assessment": {"type": "string", "enum": ["passed", "changes_requested", "incomplete"]},
               "blocking": STRINGS})
@@ -383,7 +384,7 @@ def _invoke(session, state, batch, role, context, failed_resume=None):
                          "Inspect whether earlier changes already satisfy each concern before editing. Make only justified "
                          "source changes. A concern satisfied by earlier changes in this batch can be fixed without another edit. "
                          "Report an outcome for every selected item. If it was already satisfied before the batch, use "
-                         "already_addressed. Use clarify or no_change where appropriate. Run focused checks.\n")
+                         "already_addressed. Use no_change for intentionally unchanged behavior. Run focused checks.\n")
         if batch.get('auto_commit') and batch.get('execution_kind') != 'issue_harness':
             instructions += ("Exercise your actual working candidate before handing it back. Use focused checks for the "
                              "reported failing behavior through its supported entry point, a nearby behavior that should "
@@ -432,6 +433,16 @@ def _invoke(session, state, batch, role, context, failed_resume=None):
                          "allow writes to the owner checkout, its real index, shared object store, or other existing "
                          "repositories. Any fixture worktrees and shared object stores must also stay inside scratch.\n")
     instructions += (ROOT / "prompts/owner-compatibility.txt").read_text() + "\n"
+    if owner_depth.bounded(batch) and batch.get('review_assignment'):
+        instructions += owner_depth.FROZEN_SCOPE
+        context = dict(context, review_assignment={'tree': batch['review_assignment']['tree']})
+    else:
+        instructions += (ROOT / "prompts/architecture-scope.txt").read_text() + "\n"
+    if role == 'plan':
+        instructions += "Plan within scope. Flag unresolved obligations in the rationale without prescribing them.\n"
+    if context.get('repair_scope', {}).get('scope_answers'):
+        instructions += ("Apply local maintainer answers in repair_scope.scope_answers only to their stated questions. "
+                         "Retain independent in-scope defects and verify the resulting behavior.\n")
     instructions += (ROOT / "prompts" / f"owner-compatibility-{role}.txt").read_text() + "\n"
     if recovery:
         instructions += ("Check the behavior of your actual proposed repair against each retained scenario and expected "
@@ -474,6 +485,8 @@ def _invoke(session, state, batch, role, context, failed_resume=None):
     if resumed:
         handoff = {k: context[k] for k in ('task', 'review_findings', 'verification_cases', 'repair_focus', 'convergence', 'strategy_change')
                    if k in context}
+        if answers := context.get('repair_scope', {}).get('scope_answers'):
+            handoff['scope_answers'] = answers
         handoff.update(checkpoint=before['tree'], scratch=str(scratch), context_index=str(context_directory / 'index.json'))
         if context.get('formatter_diff'):
             handoff['formatter_note'] = 'Read formatter_diff in the context index for changes applied after your last turn.'

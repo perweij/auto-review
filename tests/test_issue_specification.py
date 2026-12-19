@@ -345,6 +345,8 @@ class HandoffTest(HandoffCase):
         context = json.loads(prompt[prompt.index('{"approved_specification"'):])
         self.assertNotIn('Export résumé', prompt)
         self.assertNotIn('Round trip keeps', prompt)
+        self.assertIn('Compare cumulative changes since baseline', prompt)
+        self.assertIn('needs_input before expanding scope', prompt)
         feedback = next(i for i in context['selected_feedback'] if i['kind'] == 'issue_plan')
         self.assertNotIn('comments', feedback)
         self.assertEqual({'revision', 'digest'}, set(feedback['source']['plan']))

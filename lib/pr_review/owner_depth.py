@@ -2,6 +2,13 @@
 from .common import ApiError, digest
 
 
+FROZEN_SCOPE = (
+    "Respect settled decisions and accepted design choices. Ask only about new obligations "
+    "introduced by repairs since repair_comparison.previous_tree (otherwise review_assignment.tree). "
+    "Verify frozen defects and actual regressions. Unrelated improvements are advisory.\n"
+)
+
+
 VERIFICATION = """The assignment in review_assignment is closed. Use repair_basis.target as follows.
 For an original failing input use its exact defect ID, cite its original reference and link its
 requirement as continued (regression if previously resolved). For a newly failed supplied case use

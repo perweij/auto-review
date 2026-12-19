@@ -2,7 +2,7 @@
 import json
 from pathlib import PurePosixPath
 
-from .common import ApiError
+from .common import ApiError, digest, require_text
 from .owner_state import feedback_body
 
 POLICY = (
@@ -31,9 +31,11 @@ POLICY = (
     "Cite all relevant sides of the conflict. Use [] when no correction is needed. Never rewrite an expectation "
     "just because the implementation fails it. For a correction alone use incomplete with no clarification. "
     "On recheck, independently compare the revised expectation with the cited sources and verify the candidate. "
+    "Apply repair_scope.scope_answers only to the stated questions. Cite the answer ID and verbatim text "
+    "as a requirement when relevant. An answer cannot waive established requirements or regressions. "
     "Resolve technical choices using the original requirements and established behavior. When those allow a "
     "conservative choice, preserve user data and recoverability, state the choice and verify it. Ask for a decision "
-    "only when the sources leave materially different product outcomes unresolved.\n"
+    "only when product outcomes or consequential changes to operational scope remain unresolved.\n"
 )
 
 
@@ -44,11 +46,93 @@ DIRECT_FIX_POLICY = (
 )
 
 
+def pending(batch):
+    return next((t['scope_question'] for t in [batch, *batch.get('tasks', [])] if t.get('scope_question')), None)
+
+
+def _authority(batch, target):
+    keys = batch['fingerprints'] if target is batch else target['items']
+    return digest([batch['id'], target.get('id'), target.get('expected'), batch.get('repair_scope'),
+                   {k: batch['fingerprints'].get(k) for k in keys}])
+
+
+def pause(batch, target, question, *, implementation=False):
+    """Pin the decision to the candidate before independent siblings can advance."""
+    tree = batch['checkpoint']['tree']
+    record = dict(question=question, tree=tree, binding=_authority(batch, target),
+                  task=None if target is batch else target['id'], implementation=implementation)
+    # Only the original combined allocation can continue, and only on its rejected tree.
+    if (implementation and target is batch and tree == batch.get('review_tree')
+            and batch.get('repairs') == 1 and not batch.get('continuation_used')):
+        record['continuable'] = True
+    record['id'] = digest([record, len(batch.get('scope_answers', []))])
+    target.update(scope_question=record, recovery_stop=question)
+    batch.pop('recovery_planning', None)
+    if target is batch:
+        batch.pop('combined_repair_pending', None)
+        batch.update(status='paused', error=question)
+    else:
+        target['status'] = 'needs_attention'
+    return False
+
+
+def prepare_answer(batch, request):
+    if 'release_choice' in request or 'release_boundary' in request:
+        raise ApiError('invalid_request', 'Answer only one kind of question at a time.')
+    answer = require_text(request['scope_answer'], 'scope_answer').strip()
+    key = request.get('question_id')
+    old = next((a for a in batch.get('scope_answers', []) if a['id'] == key), None)
+    if old and old['answer'] == answer:
+        return None
+    target = next((t for t in [batch, *batch['tasks']] if t.get('scope_question', {}).get('id') == key), None)
+    if not key or not target or batch['status'] not in ('paused', 'interrupted'):
+        raise ApiError('stale_decision', 'Read the pending scope question before answering.')
+    question = target['scope_question']
+    candidate = target.get('held_checkpoint') or batch['checkpoint']
+    if question['binding'] != _authority(batch, target) or question['tree'] != candidate['tree']:
+        raise ApiError('stale_decision', 'The scope question or its candidate changed.')
+    return target, dict(question, answer=answer)
+
+
+def resolve(batch, target, answer=None):
+    from .owner_release import reopen_review
+    question = target.pop('scope_question')
+    if answer:
+        batch.setdefault('scope_answers', []).append(answer)
+        # A decision is not evidence that the actual edit passed the supervisor's controls.
+        if target.get('supervision', {}).get('phase') != 'gate':
+            reopen_review(target)
+        if target is not batch:
+            target['status'] = ('queued' if question['implementation'] or question['tree'] != batch['checkpoint']['tree']
+                                else 'reviewing')
+            target.pop('held_checkpoint', None)
+            target.pop('fixer_session', None)
+    if question.get('continuable') and question['tree'] == batch['checkpoint']['tree']:
+        batch['combined_continuation'] = question['tree']
+    target.pop('recovery_stop', None)
+    batch.pop('recovery_stop', None)
+    batch.pop('error', None)
+
+
+def active_answers(batch, task_id=None):
+    if not batch.get('scope_answers') or batch.get('discussion_stale'):
+        return []
+    targets = {t['id']: t for t in batch.get('tasks', []) if t['status'] != 'skipped'}
+    targets[None] = batch
+    return [a for a in batch['scope_answers'] if a['task'] in targets
+            and (task_id is None or a['task'] in (None, task_id))
+            and a['binding'] == _authority(batch, targets[a['task']])]
+
+
 def contract(batch, task_id=None):
     from .owner_release import decisions
     scope = batch.get('repair_scope', {'version': 1, 'baseline': batch['baseline']})
     answers = decisions(batch, task_id)
-    return dict(scope, decisions=answers) if answers else scope
+    if answers:
+        scope = dict(scope, decisions=answers)
+    if local := active_answers(batch, task_id):
+        scope = dict(scope, scope_answers=local)
+    return scope
 
 
 def remember_observations(batch, report):
@@ -89,6 +173,7 @@ def validate(rows, blockers, scope, keys, *, require_reproducer=False):
                   'requirement': {k for k in ('pr', 'plan') if scope.get(k)}}
     references['regression'].update(scope.get('comparison_trees', []))
     required = {a['id']: a['behavior'] for a in scope.get('decisions', []) if a['choice'] == 'require'}
+    required.update({a['id']: a['answer'] for a in scope.get('scope_answers', [])})
     references['requirement'].update(required)
     seen = set()
     for row in rows:
@@ -116,6 +201,7 @@ def sources(data):
             for item in data['feedback']}
     scope = data.get('repair_scope', {})
     refs.update({a['id']: [a['behavior']] for a in scope.get('decisions', []) if a['choice'] == 'require'})
+    refs.update({a['id']: [a['answer']] for a in scope.get('scope_answers', [])})
     if isinstance(scope.get('pr'), str):
         refs['pr'] = [scope['pr']]
     plan = data.get('approved_issue_plan') or scope.get('plan')

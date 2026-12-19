@@ -181,6 +181,8 @@ class SupervisionTest(unittest.TestCase):
                     result.update(blocking=[], summary='Could not run verification')
                     if clarify:
                         result['outcomes'][0].update(status='clarify', evidence='Which output is required?')
+                        if clarify == 'technical':
+                            result['maintainer_question'] = None
             elif role == 'review' and 'task' in data:
                 self.assertEqual('reviewing', batch['tasks'][0]['supervision']['phase'])
                 self.assertEqual(['pass'], [r['status'] for r in data['recovery_evidence']])
@@ -198,6 +200,28 @@ class SupervisionTest(unittest.TestCase):
         self.assertEqual(['plan', 'fix', 'supervisor', 'fix'], roles)
         self.assertEqual('paused', batch['status'])
         self.assertIn('Which output is required?', batch['recovery_stop'])
+
+    def test_technical_clarification_allows_supervised_replay(self):
+        batch, roles = self.incomplete_fix(clarify='technical')
+        self.assertEqual('ready', batch['status'])
+        self.assertEqual(['plan', 'fix', 'supervisor', 'fix', 'review', 'review'], roles)
+
+    def test_answered_fixer_question_does_not_skip_supervised_replay(self):
+        batch, _ = self.incomplete_fix(clarify=True)
+        def model(session, state, batch, role, data):
+            self.assertNotEqual('supervisor', role)
+            report = self.f.model(session, state, batch, role, data)
+            if role == 'fix':
+                Path(state['worktree'], 'source.txt').write_text('recovered\n')
+                batch['checkpoint'] = owner_git.checkpoint(session, state, 'answered fix')
+            if role == 'review' and 'task' in data:
+                self.assertEqual(['pass'], [r['status'] for r in data['recovery_evidence']])
+            return report
+        with patch('pr_review.owner_providers.invoke', side_effect=model):
+            resumed = self.f.request('owner-fix', batch=batch['id'], question_id=batch['scope_question']['id'],
+                                     scope_answer='Use recovered output.')['batches'][-1]
+        self.assertEqual('ready', resumed['status'])
+        self.assertEqual('verified', resumed['tasks'][0]['supervision']['phase'])
 
     def test_deadline_saves_implementation_proposal_and_resume_keeps_its_evidence(self):
         def at_deadline(data):

@@ -293,7 +293,7 @@ def context_identity(session, state, batch):
         **({'review_reruns': batch['review_reruns']} if batch.get('review_reruns') else {}),
         'controller_verification': issue_verification.references(batch),
         'evidence': refs, 'report': batch.get('harness_candidate'),
-        'instructions': {k: v for k, v in acceptance._PROMPTS.items() if 'acceptance' in k or k.startswith('synthesis-testing-')},
+        'instructions': {k: v for k, v in acceptance._PROMPTS.items() if 'acceptance' in k or k == 'architecture-scope.txt' or k.startswith('synthesis-testing-')},
         'validator': [acceptance.VALIDATOR_VERSION, VERSION]})
 
 
@@ -310,7 +310,8 @@ def resume_guard(session, state, batch, request):
         batch['max_repair_cycles'] = request['max_repair_cycles']
     saved = batch.get('review_stop')
     current = context_identity(session, state, batch)
-    if batch.get('repeat_scope_context') == current and not batch.get('discussion_stale') and not request.get('retry_review_adjudication'):
+    if (current in (batch.get('repeat_scope_context'), batch.get('implementation_scope_context'))
+            and not batch.get('discussion_stale') and not request.get('retry_review_adjudication')):
         session.save(state)
         return 'await_answers'
     if batch.get('review_decision') and batch['review_decision']['context'] != current:

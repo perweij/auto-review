@@ -260,20 +260,31 @@ class ExecutionTest(unittest.TestCase):
         from pr_review import owner_import
         def review(*args):
             self.calls.append(('review', None))
-            return {**self.report('needs_input'), 'questions': ['Keep archived records searchable?']}
+            return {**self.report('needs_input', ['Archive index is corrupt']), 'questions': ['Keep archived records searchable?']}
         with self.engines(review=review):
             view = self.f.start(issue_harness=True)
         batch = view['batches'][-1]
         self.assertEqual('paused', batch['status'])
+        with patch('pr_review.owner_providers.preflight', side_effect=AssertionError('unchanged question')):
+            for _ in range(3):
+                waiting = self.f.start(batch=batch['id'])['batches'][-1]
+                self.assertEqual(batch['harness_questions'], waiting['harness_questions'])
         state = self.f.owner.load()
         item = next(i for i in state['feedback'] if i['kind'] == 'issue_plan')
         owner_import.from_issue(self.f.owner, item['source']['plan'],
             {'title': item['title'], 'html_url': item['source']['issue']}, 'workflow',
             {'answers': ['Keep them searchable.']})
+        self.assertEqual(['Archive index is corrupt'], batch['harness_review']['findings'])
         self.calls.clear()
-        with self.engines():
+        def reassess(*args):
+            result = self.review(*args)
+            if len(self.calls) == 1:
+                result.update(status='changes_requested', findings=['Archive index is corrupt'])
+            return result
+        with self.engines(review=reassess):
             view = self.f.start(batch=batch['id'])
-        self.assertEqual(['fix', 'review'], [r for r, _ in self.calls])
+        self.assertEqual(['review', 'fix', 'review'], [r for r, _ in self.calls])
+        self.assertIn('Archive index is corrupt', self.calls[1][1])
         self.assertNotIn('harness_questions', view['batches'][-1])
         self.assertEqual('ready', view['batches'][-1]['status'])
 

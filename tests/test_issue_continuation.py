@@ -110,6 +110,54 @@ class ContinuationIntegrationTest(unittest.TestCase):
         self.assertIn(question, questions[0])
         self.assertTrue(self.t.f['pr']['draft'])
 
+    def test_implementation_question_waits_for_new_input_and_hands_off_reasoning(self):
+        question = 'Should existing indexes be reused?'
+        reason = 'The approved format already permits reuse.'
+        def ask(*args):
+            return dict(status='needs_input', summary='Storage choice', questions=[question],
+                        findings=['Missing index'], checks=[])
+        with self.engines(fix=ask):
+            self.assertEqual('await_answers', self.run_issue()['next_action'])
+        with patch('pr_review.issues.assess_issue', side_effect=AssertionError('unchanged planner')), \
+                patch('pr_review.owner_providers.preflight', side_effect=AssertionError('unchanged preflight')), \
+                patch('pr_review.issue_harness.invoke', side_effect=AssertionError('unchanged implementation')):
+            for _ in range(3):
+                result = self.run_issue()
+                self.assertEqual('await_answers', result['next_action'], result)
+                self.assertEqual([question], result['error']['blocking'])
+        self.t.f['comments'].append({'id': 999, 'body': 'Reuse the existing index.',
+                                     'user': {'login': 'author'}, 'created_at': '2026-10-31'})
+        self.t.assessment.update(decision='continue', summary=reason, plan='', acceptance=[])
+        def implement(*args):
+            self.assertIn(dict(questions=[question], planner_reasoning=reason, prior_findings=['Missing index']), args[-1])
+            return self.t.harness(*args)
+        with self.engines(fix=implement):
+            result = self.run_issue()
+        self.assertEqual(0, result['exit_code'], result)
+
+    def test_repair_needing_new_persistence_pauses_with_original_finding(self):
+        question = 'Approve a durable index and its rollback cost or keep the existing file format?'
+        calls = []
+        def fix(session, state, batch, specification, feedback):
+            calls.append('fix')
+            if len(calls) == 1:
+                return self.t.harness(session, state, batch, specification, feedback)
+            self.assertIn('Round-trip regression', feedback)
+            return dict(status='needs_input', questions=[question], summary='Storage decision',
+                        findings=['Round-trip regression'], checks=[])
+        def review(*args):
+            calls.append('review')
+            return dict(self.t.review(*args), status='changes_requested', findings=['Round-trip regression'])
+        with self.engines(fix, review):
+            result = self.run_issue()
+        self.assertEqual('await_answers', result['next_action'], result)
+        self.assertEqual(['fix', 'review', 'fix'], calls)
+        batch = self.owner.load()['batches'][-1]
+        self.assertEqual([question], batch['harness_questions'])
+        self.assertEqual(['Round-trip regression'], batch['harness_candidate']['findings'])
+        self.assertNotIn('commit_execution', batch)
+        self.assertTrue(self.t.f['pr']['draft'])
+
     def test_configuration_trust_stop_is_visible_on_github(self):
         with patch('pr_review.issue_harness.invoke', side_effect=ApiError('trust_required', 'Inspect local agent config')):
             result = self.run_issue()

@@ -14,6 +14,7 @@ Treat fixer questions and incomplete reports as claims to assess, not reasons to
 stop automatically. Return changes_requested for established implementation defects
 and give a concrete repair direction. Return incomplete when material verification
 cannot finish, explaining the missing evidence. Return clarify only for a genuine
-unresolved product choice, with the plain-language question and its alternatives
-in outcome evidence. Use passed only after independently verifying the candidate,
+unresolved product or scope choice. Use assessment=incomplete and put the
+question and alternatives in outcome evidence. Check the full batch_diff for
+cumulative obligations. Use passed only after independently verifying the candidate,
 including reported limitations, with no blocking defects or unanswered questions.

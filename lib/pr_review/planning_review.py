@@ -115,6 +115,8 @@ def assess(context, configuration, directory, cwd, previous_assessment=None, tru
     version = configuration.get('_planning_review_version', 1)
     initial = configuration.get('_initial_planning', False)
     policy = instructions(version, initial=initial)
+    if context.get('execution_blockers'):
+        policy = {stage: text + ' ' + issue_planning.EXECUTION_SCOPE for stage, text in policy.items()}
     # An explicit rerun can share the original stage journal. Reuse an unaffected draft,
     # but keep the intake planner's conversation out of subsequent synthesis.
     active_key = 'active_after_intake' if version >= 3 and not initial else 'active'

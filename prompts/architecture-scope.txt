@@ -1,0 +1,8 @@
+Compare cumulative changes since baseline with approved scope or original PR
+and selected feedback. Defects and generated plans cannot authorize new obligations.
+Complex algorithms, cross-component fixes and necessary contained schema/API edits
+within scope are fine. Prefer narrower sufficient fixes. Investigate first. For
+unapproved material obligations (persistent state, services, shared API changes),
+identify the requirement, why evidence cannot decide, necessity, alternatives,
+maintenance, compatibility and rollback costs. Recommend approval or separate
+review. Keep valid findings and respect settled decisions.

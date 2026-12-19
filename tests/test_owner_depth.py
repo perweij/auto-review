@@ -24,6 +24,7 @@ class VerificationTest(EngineFixture):
             adapter = self.adapter()
             for slot, limit in zip(self.SLOTS, (2, 1)):
                 prompt = adapter.reviewer_instructions(run, slot)
+                self.assertIn('Compare cumulative changes since baseline', prompt)
                 if depth == 'medium':
                     self.assertIn(f'up to {limit} optional', prompt)
                 else:
@@ -52,11 +53,27 @@ class VerificationTest(EngineFixture):
             saved = self.session.load()['batches'][-1]
             self.assertEqual(assignment, saved['review_assignment'])
             self.assertIn('Verification only', self.stdin_copy.read_text())
+            self.assertNotIn('Compare cumulative changes since baseline', self.stdin_copy.read_text())
+            self.assertIn('Ask only about new obligations', self.stdin_copy.read_text())
             self.assertNotIn('optional input scenario', self.stdin_copy.read_text())
             context = read_json(self.workspace() / 'context/review_assignment.json')
             self.assertEqual(assignment['defects'], context['defects'])
         self.assertEqual(4, len(saved['final_review_rounds']))
         self.assertEqual('resolved', result['requirement_history']['R1-F1']['status'])
+
+    def test_repair_introducing_operational_cost_may_still_need_a_decision(self):
+        self.single_reviewer()
+        self.batch.update(review_depth='medium', auto_commit=True)
+        self.verdict('changes_requested', findings=[finding('F1', blocking=True, source='new')])
+        self.assess()
+        frozen = self.batch['review_assignment']
+        (self.worktree / 'source.txt').write_text('repair with a new storage service')
+        self.batch['checkpoint'] = owner_git.checkpoint(self.session, self.state, 'repair')
+        self.verdict('needs_input', questions=['May this repair require a storage service?'])
+        review = self.assess()
+        self.assertEqual('clarify', review['outcomes'][0]['status'])
+        self.assertEqual(frozen, self.batch['review_assignment'])
+        self.assertIn('repair_comparison.previous_tree', self.stdin_copy.read_text())
 
     def test_missing_discovery_result_on_the_same_tree_does_not_restart_discovery(self):
         self.single_reviewer()

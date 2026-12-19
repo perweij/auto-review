@@ -31,7 +31,7 @@ if you observe a separate, deferred example. Check passing controls and the
 repair_comparison when supplied. A new allegation alone cannot reopen a defect.
 
 Use release_question only if the schema allows it and an assigned behavior needs
-a genuine product decision. Otherwise use null. For needs_input identify one
+a genuine product decision. Otherwise use null. For a release question identify one
 confirmed nonblocking finding after verifying established obligations, quote
 the original authority, give the desired behavior, scope evidence, effects of
 fixing and deferring and a narrow boundary. Respect earlier decisions. Supply

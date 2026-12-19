@@ -53,6 +53,7 @@ def record_task_boundary(batch, request):
     task = next((t for t in batch['tasks'] if t['id'] == request.get('task')), None)
     if (batch['status'] != 'paused' or batch.get('discussion_stale') or batch.get('integrity_failure')
             or batch.get('commit_execution') or batch.get('release_question')
+            or batch.get('scope_question') or (task and task.get('scope_question'))
             or batch.get('execution_kind') == 'issue_harness' or not task):
         raise ApiError('invalid_request', 'Choose a paused Owner task with a current independent rejection.')
     report = task.get('review') or {}
