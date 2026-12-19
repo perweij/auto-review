@@ -333,7 +333,7 @@ class Workflow:
             rerun.update(status='superseded', reason='Issue requirements changed; normal assessment and verification apply.')
             self.save()
         # Adopt pending blockers from sessions created before generations existed.
-        if state.get('execution_blockers') and not state.get('reassessment_generation'):
+        if state.get('execution_blockers') and 'reassessment_generation' not in state:
             state['reassessment_generation'] = 1
             self.save()
         current = planning_identity(facts, state, feedback, state['configuration'])
@@ -616,6 +616,9 @@ class Workflow:
                 else:
                     rerun.update(status='superseded', reason='The specification, selected work or adopted candidate changed; normal verification applies.')
                     self.save()
+            if pending and pending.get('harness_questions') and state.get('assessment', {}).get('decision') == 'continue':
+                request['clarification'] = {'questions': pending['harness_questions'],
+                                            'planner_reasoning': state['assessment']['summary']}
             if pending:
                 request['batch'] = pending['id']
                 request['adopt'] = bool(self.request.get('adopt'))
@@ -656,7 +659,10 @@ class Workflow:
             if not execution_complete(batch):
                 blockers = batch.get('harness_questions', [])
                 if blockers:
-                    if not batch.get('repeat_scope_context'):
+                    if batch.get('repeat_scope_context') or batch.get('implementation_scope_context'):
+                        # Zero distinguishes a guarded wait from pre-generation sessions without changing planning identity.
+                        state.setdefault('reassessment_generation', 0)
+                    else:
                         state['reassessment_generation'] = state.get('reassessment_generation', 0) + 1
                     state['execution_blockers'] = blockers
                     self.writes.comment('Implementation needs clarification:\n\n' + '\n'.join('- ' + b for b in blockers), 'blockers:' + digest(blockers))
@@ -766,7 +772,7 @@ class Workflow:
         """An unchanged wait may inspect approval/discussion without model access."""
         if (state.get('phase') != 'waiting' or state.get('waiting') not in ('approval', 'answers')
                 or not state.get('assessment') or state.get('assessed_base') != self.facts['base']
-                or (state.get('execution_blockers') and not state.get('reassessment_generation'))):
+                or (state.get('execution_blockers') and 'reassessment_generation' not in state)):
             return False
         feedback = self.feedback_context() if state.get('pr') else []
         current = planning_identity(self.facts, state, feedback, configuration)
@@ -945,7 +951,7 @@ class Workflow:
             batch = next((b for b in reversed(list(required_batches(data))) if not execution_complete(b)), None)
             pending_authorization = batch and batch.get('review_adjudication_authorization', {}).get('status') == 'pending'
             if not batch or not review_history.enabled(batch) or not (batch.get('review_stop')
-                    or batch.get('repeat_scope_context') or pending_authorization):
+                    or batch.get('repeat_scope_context') or batch.get('implementation_scope_context') or pending_authorization):
                 if self.request.get('retry_review_adjudication'):
                     raise ApiError('invalid_request', 'There is no retryable saved review conflict.')
                 return

@@ -326,7 +326,7 @@ def _cancelled_planner(attempt, baseline_tree):
 def can_retry_final_recovery(batch):
     statuses = {task.get('status') for task in batch.get('tasks', [])}
     return (batch.get('status') == 'paused' and bool(batch.get('recovery_stop')) and not batch.get('release_question')
-            and batch.get('execution_kind') != 'issue_harness' and not batch.get('discussion_stale')
+            and not batch.get('scope_question') and batch.get('execution_kind') != 'issue_harness' and not batch.get('discussion_stale')
             and batch.get('supervision', {}).get('phase') != 'stopped'
             and 'complete' in statuses and statuses <= {'complete', 'skipped'}
             and not any(task.get('recovery_stop') for task in batch['tasks']))
@@ -416,9 +416,11 @@ class OwnerSession:
         result['capabilities'] = capabilities(self.repo.project.forge, 'owner')
         result['fixing'] = fixing_availability(self, result)
         superseded = superseded_batches(result)
-        from . import owner_recovery
+        from . import owner_recovery, owner_scope
         from .session_report import saved_summary
         for batch in result["batches"]:
+            if question := owner_scope.pending(batch):
+                batch['scope_question'] = question
             batch['can_investigate_recovery'] = batch['id'] not in superseded and bool(
                 owner_recovery.investigable_stops(batch, result['settings']))
             batch['can_retry_final_recovery'] = batch['id'] not in superseded and can_retry_final_recovery(batch)

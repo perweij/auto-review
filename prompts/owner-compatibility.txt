@@ -6,8 +6,7 @@ For configuration, representation, persistence or migration changes, check relev
 input boundaries, precedence, normalization round trips and resume behavior.
 Consider interacting input forms and malformed requests where the public contract
 makes them relevant. Use representative cases, not an exhaustive matrix.
-Implementation choices and technical repairs belong to the coding workflow.
-Ask the user only about an unresolved externally observable choice that cannot be
-settled from requirements or repository evidence; explain alternatives and effects.
+Resolve routine implementation choices from requirements and repository evidence.
+Ask only about unresolved product choices or consequential scope changes.
 Do not invent requirements from a proposed representation or a synthetic example.
 Report only verification actually performed. The focused-check policy still applies.

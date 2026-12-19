@@ -1,3 +1,11 @@
+Check repair_scope and the full batch_diff, including changes by earlier tasks.
+Before taking on a new operational commitment outside scope, stop with
+complete=false and clarify on the affected item. Set maintainer_question to the
+specific decision, alternatives and why investigation cannot settle it. Otherwise
+set maintainer_question to null. Technical uncertainty and disputed generated
+expectations are not maintainer questions. Account for all retained cases even
+when pausing.
+
 Fixer verification cases:
 Use the supplied verification_cases without rewriting their expectations. Propose
 up to eight additions per call in verification_cases when justified. An empty

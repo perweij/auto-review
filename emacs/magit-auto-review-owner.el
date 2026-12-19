@@ -404,6 +404,9 @@
           "Finished: replies published and threads resolved. Saved reports and commit links remain available below."
         "Finished locally. Pushing commits and publishing remote replies are separate actions; saved reports and commit links remain below."))
      ((magit-auto-review--true-p (alist-get 'discussion_stale batch)) "Next: inspect the changed feedback, then p replans and resumes unfinished work.")
+     ((alist-get 'scope_question batch)
+      (concat "D answers this scope question locally. "
+              (alist-get 'question (alist-get 'scope_question batch))))
      ((alist-get 'release_question batch)
       (concat "Next: D answers the release question. "
               (alist-get 'question (alist-get 'release_question batch))))
@@ -1324,27 +1327,35 @@ With AUTOMATIC, also commit and stage replies."
                        (user-error "Choose a fix to resume"))))))))
 
 (defun magit-auto-review-owner-answer-release ()
-  "Inspect the release evidence, answer the question and resume the selected batch."
+  "Answer a local scope or release question and resume the selected batch."
   (interactive)
   (let* ((batch (magit-auto-review-owner--resume-target))
-         (q (alist-get 'release_question batch)))
-    (unless q (user-error "This batch has no pending release question"))
-    (let* ((request (magit-auto-review-owner--request "owner-fix"
-                      `(batch . ,(alist-get 'id batch)) `(question_id . ,(alist-get 'id q))))
-           (prompt (format "%s\n%s\n%s\n%s\nRequire: %s\nDefer: %s\nProtected cases: %s\n"
-                           (alist-get 'question q) (alist-get 'evidence q)
-                           (alist-get 'quote q) (alist-get 'scope_evidence q)
-                           (alist-get 'fix_effect q) (alist-get 'defer_effect q)
-                           (string-join (alist-get 'protected q) ", ")))
-           (choice (read-char-choice (concat prompt "[r] Require   [d] Defer this behavior   [b] Set batch boundary ")
-                                     '(?r ?d ?b))))
-      (setf (alist-get 'release_choice request)
-            (pcase choice (?r "require") (?d "defer") (?b "boundary")))
-      (when (eq choice ?b)
-        (let ((boundary (read-string "Boundary preserving established requirements: " (alist-get 'boundary q))))
-          (when (string-empty-p (string-trim boundary)) (user-error "Enter a release boundary"))
-          (setf (alist-get 'release_boundary request) boundary)))
-      (magit-auto-review-owner--start request))))
+         (scope (alist-get 'scope_question batch))
+         (q (or scope (alist-get 'release_question batch))))
+    (unless q (user-error "This batch has no pending question"))
+    (if scope
+        (let ((answer (string-trim (read-string (concat (alist-get 'question q) "\nLocal answer: ")))))
+          (when (string-empty-p answer) (user-error "Enter a scope answer"))
+          (magit-auto-review-owner--start
+           (magit-auto-review-owner--request "owner-fix" `(batch . ,(alist-get 'id batch))
+                                              `(question_id . ,(alist-get 'id q))
+                                              `(scope_answer . ,answer))))
+      (let* ((request (magit-auto-review-owner--request "owner-fix"
+                        `(batch . ,(alist-get 'id batch)) `(question_id . ,(alist-get 'id q))))
+             (prompt (format "%s\n%s\n%s\n%s\nRequire: %s\nDefer: %s\nProtected cases: %s\n"
+                             (alist-get 'question q) (alist-get 'evidence q)
+                             (alist-get 'quote q) (alist-get 'scope_evidence q)
+                             (alist-get 'fix_effect q) (alist-get 'defer_effect q)
+                             (string-join (alist-get 'protected q) ", ")))
+             (choice (read-char-choice (concat prompt "[r] Require   [d] Defer this behavior   [b] Set batch boundary ")
+                                       '(?r ?d ?b))))
+        (setf (alist-get 'release_choice request)
+              (pcase choice (?r "require") (?d "defer") (?b "boundary")))
+        (when (eq choice ?b)
+          (let ((boundary (read-string "Boundary preserving established requirements: " (alist-get 'boundary q))))
+            (when (string-empty-p (string-trim boundary)) (user-error "Enter a release boundary"))
+            (setf (alist-get 'release_boundary request) boundary)))
+        (magit-auto-review-owner--start request)))))
 
 (defun magit-auto-review-owner-resume (&optional choose-mode)
   "Resume the selected fix; with CHOOSE-MODE select automatic or manual completion."
@@ -1356,7 +1367,8 @@ With AUTOMATIC, also commit and stage replies."
                (not (magit-auto-review-owner--auto-pending-p batch)))
       (user-error "This fix is already committed; m inspects it in Magit"))
     (let ((request (magit-auto-review-owner--request "owner-fix" `(batch . ,(alist-get 'id batch)))))
-      (when (and (magit-auto-review--true-p (alist-get 'can_retry_final_recovery batch))
+      (when (and (not (alist-get 'scope_question batch))
+                 (magit-auto-review--true-p (alist-get 'can_retry_final_recovery batch))
                  (not (magit-auto-review--true-p (alist-get 'can_investigate_recovery batch))))
         (setf (alist-get 'retry_final_recovery request) t))
       (when choose-mode
@@ -1387,6 +1399,7 @@ With AUTOMATIC, also commit and stage replies."
                                      :key (lambda (item) (alist-get 'id item)) :test #'equal))))
     (and (equal (alist-get 'status batch) "paused")
          (not (alist-get 'release_question batch))
+         (not (alist-get 'scope_question batch))
          (member (alist-get 'status task) '("needs_attention" "reviewing"))
          (equal (alist-get 'tree (alist-get 'after task)) (alist-get 'tree (alist-get 'checkpoint batch)))
          (equal (alist-get 'assessment (alist-get 'review task)) "changes_requested")
@@ -1895,6 +1908,7 @@ reviewer slots must be a vector so settings saves keep final_review intact."
         (offer (and (not batch) (magit-auto-review-owner--group-resumes))
                "r" "Resume an existing fix" #'magit-auto-review-owner-resume)
         (when (and batch (not ready) (not handled) (not (alist-get 'superseded_by batch)))
+          (offer (alist-get 'scope_question batch) "D" "Answer scope question locally and resume" #'magit-auto-review-owner-answer-release)
           (offer (alist-get 'release_question batch) "D" "Answer release question and resume" #'magit-auto-review-owner-answer-release)
           (offer (magit-auto-review-owner--boundary-task batch)
                  "N" "Record task scope boundary" #'magit-auto-review-owner-task-boundary)

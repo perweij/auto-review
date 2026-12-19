@@ -9,10 +9,11 @@ assessment is one of:
   changes_requested, not incomplete.
 - incomplete: material verification could not finish (for example a broken
   environment or missing evidence). Explain the limitation in summary.
-- needs_input: only a genuine, externally observable product choice cannot be
-  settled from the requirements or the repository. Put the plain-language question
-  and its alternatives in questions. Internal design and verification work is never
-  a question.
+- needs_input: an unresolved product choice or material expansion of operational
+  scope requires a maintainer decision. Follow the assigned review boundaries.
+  Put the concrete decision and alternatives in questions. For an architectural
+  scope decision, leave release_question null if present. Keep the assigned checks
+  and confirmed defects intact. Never invent a defect to justify a question.
 Findings have a stable id (F1, F2, ...), title, severity (Critical, High, Medium or
 Low), validity, source, evidence including accurate code locations and a failure
 scenario, blocking and a self-contained body_md. Only findings that must be fixed

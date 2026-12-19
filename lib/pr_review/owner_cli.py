@@ -108,8 +108,11 @@ def main(argv):
                 request["item"] = args["items"][0]
             if action in ("resolve", "reopen"):
                 request.update(command="owner-thread-state", resolved=action == "resolve", item=(args.get("items") or [None])[0])
-            if action == "answer" and not (args.get("question_id") and args.get("release_choice")):
-                raise ApiError("invalid_request", "Inspect the pending question and supply --question-id and --release-choice.")
+            if action == "answer":
+                if not args.get("question_id") or bool(args.get("release_choice")) == bool(args.get("body_file")):
+                    raise ApiError("invalid_request", "Supply --question-id and either --body-file or --release-choice.")
+                if args.get("body_file"):
+                    request["scope_answer"] = Path(request.pop("body_file")).read_text()
             if action in ("resume", "answer"):
                 request.update(command="owner-fix", batch=args.get("batch") or (view["batches"][-1]["id"] if view["batches"] else None))
                 if not request["batch"]:

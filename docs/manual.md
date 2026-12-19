@@ -216,6 +216,39 @@ assessment is complete, replies, planning reruns, revisions and repair use the
 ordinary workflow without repeating the split check. Existing sessions retain
 their saved planning policy version.
 
+### When a repair expands the design
+
+`fix-issue` and `pr-review owner` ask implementers and reviewers to compare the
+cumulative change since the baseline with the approved specification or the
+original PR and selected feedback. For example, a request to retry a failed write
+may justify fixing the existing retry logic. Introducing a durable queue could
+also require a worker, migration and rollback procedure that nobody approved.
+
+Prefer a smaller fix that still satisfies the requirements. When a material
+new obligation needs a decision, the agent should explain why, compare the
+simpler alternative, describe maintenance, compatibility and rollback costs,
+and recommend whether to include it here or review it separately. The existing
+model calls make this judgment. Patch size, ordinary internal design and
+previously approved changes alone do not trigger it.
+
+A generated plan cannot authorize a new obligation. Necessary contained schema
+changes, complex algorithms and cross-component repairs can proceed within
+approved scope. Agents investigate technical uncertainty and independently
+check disputed test expectations. A genuine scope question takes priority over
+automatic repair. Both workflows retain confirmed defects and still require
+independent verification.
+
+- `fix-issue` asks on the issue. Reply there and resume. With unchanged inputs,
+  a saved question returns before model preflight, even after increasing the
+  repair limit. When the current specification suffices, the implementer gets
+  the question and planner's reasoning. A review question returns the retained
+  candidate to independent review before another repair. Expanded obligations
+  require a replacement specification and the usual approval process.
+- Owner keeps the question local. Independent tasks may finish while one waits.
+  In bounded final verification, reviewers check the frozen defects and actual
+  regressions. Only new obligations introduced by repairs warrant another
+  architectural decision. See [Answer a local scope question](#answer-a-local-scope-question).
+
 ## Automatic reviews
 
 ```sh
@@ -799,6 +832,33 @@ session returned by open/discovery in place of the PR number. `--repo` selects
 among repository remotes. `pr-review owner --help` lists the remaining local
 triage, reply, and explicit resolve/reopen operations.
 
+### Answer a local scope question
+
+Run `pr-review owner PR read` and inspect the paused batch's `scope_question`,
+affected task, diff and saved review. For a remote thread or an imported local
+finding, write the maintainer's answer to a text file and run
+
+```sh
+pr-review owner PR answer --batch BATCH_ID --question-id QUESTION_ID --body-file decision.txt
+```
+
+In Magit, press `D` on the batch. Both actions save the answer locally and
+resume the existing batch in its current commit mode. The answer goes to the
+agents as context. Owner does not post it to the forge. It applies only to
+the stated question and cannot waive independent failures. Use `--release-choice`
+only for a separate `release_question`.
+
+An ordinary resume or unchanged replan returns the pending question without
+calling a model. After interruption, read the batch and resume normally if
+the answer was saved. Repeating the same submission has no effect. If the
+selected feedback changed, inspect it and resume with `--replan`. For manual
+edits, inspect the worktree and resume with `--adopt`.
+
+A paused combined repair keeps the independent rejection. After clarification,
+verification checks the candidate again. If the repair made no changes, it can
+continue once on that tree. Edits consume the attempt. Repeating an answer or
+replanning cannot refill that allowance.
+
 ### Record a maintainer decision on a paused Owner task
 
 Use `task-boundary` when independent review has reproduced a blocker on the
@@ -911,7 +971,7 @@ The resumed batch uses the new choices for its unfinished work and reports each
 changed role. Completed attempts, task checks and final-review stages keep their
 original model attribution. A changed `fix` choice starts a fresh fixer
 conversation; final-review stages whose choices changed run again for the current
-candidate. A resume that stops at a pending release question or a saved recovery
+candidate. A resume that stops at a pending scope or release question or a saved recovery
 stop applies the change at the next model call without answering or resetting
 either. A verified batch keeps the settings it was verified with; new settings
 apply to new batches, or to a verified batch reopened with adopt or replan.

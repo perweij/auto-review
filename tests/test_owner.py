@@ -367,6 +367,31 @@ class OwnerTest(unittest.TestCase):
             self.assertEqual(caught.exception.code, "busy")
         self.assertEqual(self.request("owner-read"), before)
 
+    def test_imported_finding_has_private_scope_answer_and_no_thread(self):
+        key = self.handoff(self.saved_review(), ["p1"])["items"][0]
+        question = 'Can the importer change the shared schema?'
+        def ask(*args):
+            result = self.model(*args)
+            if args[3] == 'fix':
+                result.update(complete=False, maintainer_question=question)
+                result['outcomes'][0].update(status='clarify', evidence=question)
+            return result
+        with patch('pr_review.owner_providers.invoke', side_effect=ask):
+            batch = self.request('owner-fix', items=[key])['batches'][-1]
+        answer = 'Keep the shared schema and adapt the importer.'
+        body = Path(self.path) / 'scope.txt'
+        body.write_text(answer)
+        with redirect_stdout(StringIO()):
+            self.assertEqual(0, owner_cli(['answer', '--session', self.path, '--batch', batch['id'],
+                                           '--question-id', batch['scope_question']['id'], '--body-file', str(body)]))
+        saved = self.request('owner-read')['batches'][-1]
+        self.assertEqual('ready', saved['status'])
+        self.assertEqual(['fix', 'review', 'review'], [role for role, _ in self.calls[2:]])
+        for _, context in self.calls[2:]:
+            record, = context['repair_scope']['scope_answers']
+            self.assertEqual((question, answer), (record['question'], record['answer']))
+        self.assertFalse(self.posts)
+
     def test_local_and_github_findings_share_fix_pipeline_but_only_github_gets_replies(self):
         review = self.saved_review()
         key = self.handoff(review, ["p1"])["items"][0]
@@ -1909,6 +1934,10 @@ class OwnerTest(unittest.TestCase):
         def provider(argv, **kwargs):
             nonlocal identity
             resumed = kwargs['usage_call']['resumed']
+            self.assertIn('Compare cumulative changes since baseline', kwargs['input_bytes'].decode())
+            self.assertIn('complete=false and clarify', kwargs['input_bytes'].decode())
+            self.assertIn('maintainer_question to null', kwargs['input_bytes'].decode())
+            self.assertIn('necessary contained schema/API edits', kwargs['input_bytes'].decode())
             modes.append(resumed)
             directory = Path(kwargs['stdout_path']).parent
             if resumed:
@@ -2279,11 +2308,13 @@ class OwnerTest(unittest.TestCase):
         self.assertNotIn('complete', schema['properties'])
         self.assertIn('assessment', schema['required'])
         self.assertIn('complete', owner_providers.output_schema('fix', [])['properties'])
+        self.assertIn('maintainer_question', owner_providers.output_schema('fix', [])['required'])
+        self.assertNotIn('maintainer_question', schema['properties'])
         value = dict(summary='Review', outcomes=[dict(item='thread:T1', status='fixed', evidence='Checked')],
                      checks=[], blocking=[], assessment='passed')
         self.assertTrue(owner_fixes.validate_result(value, ['thread:T1'])['complete'])
         self.assertNotIn('complete', value)
-        for update in ({'assessment': 'unknown'}, {'blocking': ['Defect']},
+        for update in ({'assessment': 'unknown'}, {'blocking': ['Defect']}, {'maintainer_question': 'Proceed?'},
                        {'assessment': 'changes_requested'}, {'complete': False}):
             with self.subTest(update=update), self.assertRaises(ApiError):
                 owner_fixes.validate_result({**value, **update}, ['thread:T1'])
@@ -2310,6 +2341,7 @@ class OwnerTest(unittest.TestCase):
             self.assertIn(str(worktree), prompt)
             self.assertIn("uncommitted and untracked fixes", prompt)
             self.assertIn("only in those disposable repositories", prompt)
+            self.assertIn('Compare cumulative changes since baseline', prompt)
             with tempfile.TemporaryDirectory(dir=scratch) as fixture:
                 self.git("init", "-q", cwd=fixture)
                 Path(fixture, "test.txt").write_text("fixture\n")

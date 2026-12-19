@@ -1222,6 +1222,11 @@ class ProjectionTest(unittest.TestCase):
         self.assertEqual(('needs_input', ['Which?']), (question['status'], question['questions']))
         self.assertIsNone(acceptance.project_issue(self.value('incomplete')))
 
+    def test_question_preserves_confirmed_defects_across_projections(self):
+        value = self.value('needs_input', questions=['Which?'], findings=[finding('F1', blocking=True), finding('F2')])
+        defect, = acceptance.project_issue(value)['findings']
+        self.assertEqual(['Which?', defect], acceptance.project_owner(value, ['k'])['blocking'])
+
     def test_owner_needs_input_becomes_an_incomplete_result_with_a_clarify_outcome(self):
         review = acceptance.project_owner(self.value('needs_input', questions=['Which?']), ['k'])
         self.assertEqual(('incomplete', False, ['Which?']), (review['assessment'], review['complete'], review['blocking']))

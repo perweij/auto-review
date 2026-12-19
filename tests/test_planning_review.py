@@ -65,6 +65,16 @@ class PlanningReviewTest(unittest.TestCase):
         self.assess()
         self.assertEqual(3, len(self.calls))
 
+    def test_execution_scope_question_does_not_repeat_delivery_check(self):
+        self.config.update(_planning_review_version=3, _initial_planning=False)
+        context = dict(issue='Verify source', execution_blockers=['Approve a new storage service?'])
+        planning.assess(context, self.config, self.root/'assessments', self.repo)
+        self.assertEqual(['draft', 'review', 'synthesis'], [stage for stage, _, _ in self.calls])
+        for _, _, call in self.calls:
+            prompt = call['input_bytes'].decode()
+            self.assertIn(issue_planning.EXECUTION_SCOPE, prompt)
+            self.assertNotIn(issue_planning.DELIVERY_REVIEW, prompt)
+
     def test_versioned_review_challenges_false_confidence_without_extra_call(self):
         self.config['_planning_review_version'] = 2
         self.assess()

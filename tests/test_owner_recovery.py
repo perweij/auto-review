@@ -55,6 +55,7 @@ class RecoveryTest(unittest.TestCase):
                 return report
             if role == 'fix':
                 report.update(complete=False, summary='One generated expectation contradicts the feedback.')
+                report['outcomes'][0].update(status='clarify', evidence='Which generated expectation applies?')
                 report['case_results'][0].update(status='failed', evidence='Earlier deferral was retained.')
                 return report
             final_trees.append(batch['checkpoint']['tree'])
@@ -98,6 +99,8 @@ class RecoveryTest(unittest.TestCase):
             if role == 'fix' or (role == 'review' and 'task' in data and not checks):
                 report['case_results'][0].update(status='failed', evidence='Startup succeeds without arguments')
                 report['complete'] = False
+                if role == 'fix':
+                    report['outcomes'][0].update(status='clarify', evidence='Which startup expectation applies?')
                 if role == 'review':
                     report['case_corrections'] = [dict(id='default', expected='Start without arguments',
                         rationale='The PR requires the existing default.', citations=[dict(reference='pr',
@@ -353,6 +356,117 @@ class RecoveryTest(unittest.TestCase):
                     self.t = fixtures.OwnerTest()
                     self.addCleanup(self.t.doCleanups)
                     self.t.setUp()
+
+    def test_fixer_scope_question_stops_before_automatic_recovery(self):
+        question = 'Approve a durable queue and rollback migration or keep the process local?'
+        def model(session, state, batch, role, data):
+            report = self.t.model(session, state, batch, role, data)
+            if role == 'fix':
+                case = dict(id='replay', intent='change', scenario='Retry on restart',
+                            expected='Recover pending writes', basis='Durable writes')
+                report.update(complete=False, verification_cases=[case], maintainer_question=question,
+                              case_results=[dict(id='replay', status='failed', evidence='Pending write lost')])
+                report['outcomes'][0].update(status='clarify', evidence=question)
+            return report
+        with patch('pr_review.owner_providers.invoke', side_effect=model):
+            batch = self.t.fix(auto_commit=True)['batches'][-1]
+            self.assertEqual('paused', batch['status'])
+            self.assertIn(question, batch['error'])
+            self.assertNotIn('commit_execution', batch)
+            self.t.request('owner-fix', batch=batch['id'])
+        self.assertEqual(['plan', 'fix'], [role for role, _ in self.t.calls])
+        decision = 'Keep the process local. Use the existing retry mechanism.'
+        self.t.feedback[0]['comments'][0]['body'] += '\n' + decision
+        with self.assertRaisesRegex(ApiError, 'changed feedback'):
+            self.t.request('owner-fix', batch=batch['id'], question_id=batch['scope_question']['id'], scope_answer=decision)
+        resumed = self.t.request('owner-fix', batch=batch['id'], replan=True, auto_commit=False)['batches'][-1]
+        self.assertEqual('ready', resumed['status'])
+        self.assertEqual(['plan', 'fix', 'review', 'review'], [role for role, _ in self.t.calls[2:]])
+        for _, context in self.t.calls[2:]:
+            self.assertIn(decision, context['feedback'][0]['comments'][0]['body'])
+
+    def test_combined_repair_scope_question_keeps_rejection_without_retry(self):
+        question = 'May this repair change the shared wire format for existing clients?'
+        def model(session, state, batch, role, data):
+            report = self.t.model(session, state, batch, role, data)
+            if data.get('scope'):
+                if role == 'review':
+                    report['blocking'] = ['Export breaks on replay']
+                elif role == 'fix':
+                    report.update(complete=False, case_results=[], maintainer_question=question)
+                    report['outcomes'][0].update(status='clarify', evidence=question)
+            return report
+        with patch('pr_review.owner_providers.invoke', side_effect=model):
+            batch = self.t.fix(auto_commit=True)['batches'][-1]
+            self.assertEqual('paused', batch['status'])
+            self.assertIn(question, batch['error'])
+            self.assertEqual(['Export breaks on replay'], batch['review']['blocking'])
+            self.assertNotIn('combined_repair_pending', batch)
+            self.assertNotIn('commit_execution', batch)
+            self.t.request('owner-fix', batch=batch['id'])
+        self.assertEqual(['plan', 'fix', 'review', 'review', 'fix'], [role for role, _ in self.t.calls])
+
+        self.t.feedback[0]['comments'][0]['body'] += ' Preserve existing wire format.'
+        resumed = self.t.request('owner-fix', batch=batch['id'], replan=True, auto_commit=False)['batches'][-1]
+        self.assertEqual('ready', resumed['status'])
+        self.assertEqual(['plan', 'fix', 'review', 'review'], [role for role, _ in self.t.calls[5:]])
+        for _, context in self.t.calls[5:]:
+            self.assertEqual(['Export breaks on replay'], context['prior_combined_review']['blocking'])
+
+    def test_answer_does_not_refund_combined_repair_that_edited_the_tree(self):
+        def model(session, state, batch, role, data):
+            report = self.t.model(session, state, batch, role, data)
+            if role == 'review' and data.get('scope'):
+                report['blocking'] = ['Export breaks on replay']
+            if role == 'fix' and data.get('scope'):
+                (Path(state['worktree']) / 'source.txt').write_text('partial fix')
+                batch['checkpoint'] = owner_git.checkpoint(session, state, 'combined edit')
+                report.update(complete=False, maintainer_question='Change the shared wire format?')
+                report['outcomes'][0].update(status='clarify', evidence='Compatibility decision')
+            return report
+        with patch('pr_review.owner_providers.invoke', side_effect=model):
+            paused = self.t.fix()['batches'][-1]
+            resumed = self.t.request('owner-fix', batch=paused['id'], question_id=paused['scope_question']['id'],
+                                     scope_answer='Keep compatibility.')['batches'][-1]
+        self.assertEqual('paused', resumed['status'])
+        self.assertEqual(1, resumed['repairs'])
+        self.assertEqual(['plan', 'fix', 'review', 'review', 'fix', 'review'], [r for r, _ in self.t.calls])
+
+    def test_combined_question_continues_once_even_after_interrupted_answer(self):
+        def model(session, state, batch, role, data):
+            report = self.t.model(session, state, batch, role, data)
+            if data.get('scope'):
+                if role == 'review':
+                    report['blocking'] = ['Export breaks on replay']
+                else:
+                    report.update(complete=False, maintainer_question='May we change the wire format?')
+                    report['outcomes'][0].update(status='clarify', evidence='Changing format affects clients')
+            return report
+        with patch('pr_review.owner_providers.invoke', side_effect=model):
+            batch = self.t.fix()['batches'][-1]
+            self.assertFalse(batch['can_retry_final_recovery'])
+            resume = lambda **fields: self.t.request('owner-fix', batch=batch['id'], **fields)['batches'][-1]
+            answer = dict(question_id=batch['scope_question']['id'], scope_answer='Keep compatibility.')
+            with self.assertRaises(ApiError):
+                resume(question_id='expired', scope_answer='Reject')
+            with patch('pr_review.owner_providers.preflight', side_effect=ApiError('model_failed', 'Interrupted')):
+                with self.assertRaisesRegex(ApiError, 'Interrupted'):
+                    resume(**answer)
+            self.assertEqual(1, len(resume(**answer)['scope_answers']))
+            with self.assertRaises(ApiError):
+                resume(**dict(answer, scope_answer='Change format.'))
+            again = resume()
+            self.assertEqual(1, again['repairs'])
+            self.assertTrue(again['continuation_used'])
+            self.assertNotEqual(answer['question_id'], again['scope_question']['id'])
+            for _, context in self.t.calls[-2:]:
+                self.assertEqual('Keep compatibility.', context['repair_scope']['scope_answers'][0]['answer'])
+                self.assertEqual(['Export breaks on replay'], context['prior_combined_review']['blocking'])
+            paused = resume(question_id=again['scope_question']['id'], scope_answer='Keep compatibility.')
+            self.assertEqual('paused', paused['status'])
+            self.assertEqual(1, paused['repairs'])
+            resume(replan=True)
+            self.assertEqual(3, sum(role == 'fix' for role, _ in self.t.calls))
 
     def test_clarification_holds_dependents_and_preserves_independent_fix(self):
         self.t.feedback.append(self.t.item('thread:T3', 103))

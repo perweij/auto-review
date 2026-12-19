@@ -963,7 +963,7 @@ def gate(session, state, batch, target):
 
 
 def investigable_stops(batch, settings):
-    if (not batch.get('recovery_stop') or batch.get('discussion_stale') or batch.get('integrity_failure')
+    if (owner_scope.pending(batch) or not batch.get('recovery_stop') or batch.get('discussion_stale') or batch.get('integrity_failure')
             or not batch.get('auto_commit') or batch.get('verify_only') or batch.get('execution_kind') == 'issue_harness'):
         return []
     held = [t for t in batch.get('tasks', []) if t.get('recovery_stop')]

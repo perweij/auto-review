@@ -136,12 +136,15 @@ class IssueEngineTest(ScriptedProviders, unittest.TestCase):
         self.assertTrue(owner_contracts.current(self.last()))
 
     def test_needs_input_pauses_with_the_questions(self):
-        self.verdict('needs_input', questions=['Keep archived records searchable?'])
+        self.verdict('needs_input', questions=['Keep archived records searchable?'],
+                     findings=[finding('F1', blocking=True, source='new')])
         view = self.start()
         batch = view['batches'][-1]
         self.assertEqual('paused', batch['status'])
         self.assertEqual(['Keep archived records searchable?'], batch['harness_questions'])
         self.assertEqual('needs_input', batch['harness_review']['status'])
+        self.assertIn('Finding F1', batch['harness_review']['findings'][0])
+        self.assertTrue(batch['review_history']['rounds'][0]['raw']['findings'][0]['blocking'])
 
     def test_specification_and_feedback_coverage_is_enforced(self):
         self.verdict(outcomes=[])

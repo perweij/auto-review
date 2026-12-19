@@ -90,6 +90,30 @@ class OwnerEngineTest(ScriptedProviders, unittest.TestCase):
         view = self.f.start(auto_commit=True)
         return view['batches'][-1]
 
+    def test_final_scope_question_needs_no_invented_release_finding(self):
+        question = 'Approve the new persistent cache with migration and backup requirements?'
+        self.verdict('needs_input', questions=[question])
+        batch = self.f.start(auto_commit=True)['batches'][-1]
+        self.assertEqual('paused', batch['status'])
+        self.assertIn(question, batch['error'])
+        self.assertFalse(batch.get('release_question'))
+        self.assertNotIn('commit_execution', batch)
+        self.assertEqual([], self.repairs)
+        runs = self.synthesis_runs()
+        key = batch['scope_question']['id']
+        self.assertFalse(batch['can_retry_final_recovery'])
+        self.assertFalse(batch['can_investigate_recovery'])
+        self.base.request('owner-fix', batch=batch['id'])
+        self.assertEqual(runs, self.synthesis_runs())
+        self.verdict()
+        decision = 'Use the shared cache already configured by this service.'
+        resumed = self.base.request('owner-fix', batch=batch['id'], question_id=key, scope_answer=decision)['batches'][-1]
+        self.assertEqual('ready', resumed['status'])
+        self.assertEqual(runs + 1, self.synthesis_runs())
+        scope = json.loads((self.workspace() / 'context/repair_scope.json').read_text())
+        self.assertEqual(decision, scope['scope_answers'][0]['answer'])
+        self.assertFalse(self.base.posts)
+
     def test_answered_release_question_resumes_independent_review(self):
         batch = self.release_question()
         question = batch['release_question']

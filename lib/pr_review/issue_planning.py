@@ -36,6 +36,13 @@ DELIVERY_CHOICE = (
     'A first slice alone cannot complete the parent issue.'
 )
 
+EXECUTION_SCOPE = (
+    'Treat material new maintenance, compatibility or rollback obligations in execution_blockers as product scope. '
+    'Ask about unsettled obligations. If accepted, include the changed constraints in a replacement plan for approval. '
+    'Never use continue to expand approved scope. For continue, explain how the current specification resolves the question. '
+    'Investigate technical uncertainty using repository evidence.'
+)
+
 
 def planning_standard(version=1, *, initial=True):
     standard = (ROOT / 'prompts' / 'issue-specification.txt').read_text()
@@ -79,10 +86,11 @@ def assess_issue(context, configuration, directory, cwd, previous_assessment=Non
               '(cite it in inspected). '
               'When previous_plan is supplied, return continue only if the existing document already covers all requirements in new comments; '
               'return a complete replacement plan or questions for material changes. '
-              'For product questions reported by the implementation harness in execution_blockers, clarify only '
-              'unresolved requirements or externally observable behavior; explain the alternatives and their effects. '
-              'Leave implementation choices and technical repairs to the harness; return continue when scope and acceptance remain clear. '
-              'Do not interpret approval commands as requirements.\n\n' + standard + '\nCONTEXT\n' + json.dumps(context))
+              'Clarify only unresolved requirements or externally observable behavior. '
+              'Leave implementation choices and technical repairs to the harness. '
+              'Return continue when scope and acceptance remain clear. '
+              + (EXECUTION_SCOPE + ' ' if context.get('execution_blockers') else '')
+              + 'Do not interpret approval commands as requirements.\n\n' + standard + '\nCONTEXT\n' + json.dumps(context))
     atomic_bytes(directory / 'prompt.txt', prompt.encode())
     env, _ = environment(choice['provider'])
     env.update(TMPDIR=str(directory / 'scratch'), PYTHONDONTWRITEBYTECODE='1', GIT_OPTIONAL_LOCKS='0')

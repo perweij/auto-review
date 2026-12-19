@@ -188,7 +188,7 @@ def _invoke(session, state, batch, specification, feedback):
     admin = owner_git.admin(session, state, batch.get("git_admin"))
     if batch.get('integrity_failure') or batch.get('git_admin', admin) != admin:
         raise ApiError('integrity_failed', 'Protected Git state changed; inspect before continuing.')
-    prompt = (Path(__file__).resolve().parents[2] / 'prompts' / 'issue-implement.txt').read_text()
+    prompt = acceptance.prompt('issue-implement.txt') + '\n' + acceptance.prompt('architecture-scope.txt')
     # Re-verify the approved document immediately before each turn (including resumption).
     document = handoff(session, state, batch)
     latest = next((a for a in reversed(batch.get('attempts', []))
@@ -423,7 +423,7 @@ def execution_failure(batch):
                     'blocking': batch['harness_questions'], 'next_action': 'await_answers', 'artifact': record['artifact'],
                     'repair_cycles_used': len(history['cycles']), 'max_repair_cycles': batch['max_repair_cycles'],
                     'verification_blockers': record['raw'].get('verification_blockers', [])}
-        return {'stage': 'implementation', 'summary': 'An unresolved product choice needs your answer.',
+        return {'stage': 'implementation', 'summary': 'A product or scope decision needs your answer.',
                 'blocking': batch['harness_questions'], 'next_action': 'await_answers'}
     execution = batch.get('commit_execution', {})
     reason = execution.get('error') or batch.get('error') or 'Commit execution needs attention.'
@@ -448,7 +448,7 @@ def verification_action(blockers):
             else 'resolve_verification_blockers')
 
 
-def execute(session, state, batch, remote):
+def execute(session, state, batch, remote, *, clarification=None):
     """Use the existing batch only as a publication/commit compatibility record."""
     approved = next((i['source']['plan'] for i in state['feedback']
                      if i['kind'] == 'issue_plan' and not i.get('missing')), None)
@@ -457,6 +457,7 @@ def execute(session, state, batch, remote):
     require_supported(batch)
     # Fresh start or resumption: the exact approved document must still be intact.
     document = handoff(session, state)
+    batch.pop('implementation_scope_context', None)
     repeat_scope = batch.pop('repeat_scope_context', None)
     if batch.pop('harness_questions', None):
         batch['harness_phase'] = 'implement'
@@ -475,6 +476,10 @@ def execute(session, state, batch, remote):
     feedback = batch.get('harness_feedback', []) or [
         {'title': i.get('title'), 'comments': i.get('comments', [])}
         for i in session.items(state, batch['items']) if i['kind'] != 'issue_plan']
+    if clarification:
+        prior = batch.get('harness_review' if repeat_scope else 'harness_candidate', {})
+        feedback.append({**clarification, 'prior_findings': prior.get('findings', [])})
+        batch['harness_feedback'] = feedback
     implementation_feedback = feedback
     from .owner_fixes import check_fresh
     from . import session_trace
@@ -492,6 +497,8 @@ def execute(session, state, batch, remote):
             if candidate['status'] == 'needs_input':
                 consume_result(batch, candidate)
                 batch.update(status='paused', harness_questions=candidate['questions'])
+                if review_history.enabled(batch) and batch.get('repeat_repair_scope_version'):
+                    batch['implementation_scope_context'] = review_history.context_identity(session, state, batch)
                 session.save(state)
                 return session.view(state)
             if candidate['status'] == 'blocked_external':
@@ -616,7 +623,7 @@ def execute(session, state, batch, remote):
         batch['harness_review_tree'] = batch['checkpoint']['tree']
         if review['status'] == 'needs_input':
             batch.update(status='paused', harness_questions=review['questions'])
-            if review_history.enabled(batch) and batch.get('repeat_repair_scope_version') and record['cycle']:
+            if review_history.enabled(batch) and batch.get('repeat_repair_scope_version'):
                 batch['repeat_scope_context'] = review_history.context_identity(session, state, batch)
             session.save(state)
             return session.view(state)
@@ -642,6 +649,9 @@ def execute(session, state, batch, remote):
                 raise ApiError('automation_failed', 'The same unchanged candidate was repeatedly rejected.', summary='; '.join(review['findings']))
             # Repair concrete findings while retaining outstanding verification.
             feedback = list(review['findings']) or [review['summary']]
+            if repeat_scope and clarification:
+                feedback.append(clarification)
+                clarification = None
             if blockers:
                 for blocker in blockers:
                     detail = dict(blocker)
